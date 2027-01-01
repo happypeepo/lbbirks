@@ -1,58 +1,127 @@
 .drawing-surface {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: center;
-  gap: 0.5rem;
+  gap: 0.6rem;
   width: 100%;
 }
 
 .drawing-toolbar,
 .drawing-tool-group {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 0.35rem;
+  gap: 5px;
 }
 
 .drawing-toolbar {
-  width: min(100%, 512px);
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  width: 100%;
 }
 
 .drawing-toolbar button {
-  width: auto;
-  min-width: 44px;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  min-width: 0;
+  height: 44px;
   min-height: 44px;
-  padding: 0.45rem 0.65rem;
-  border: 1px solid #c9c5b9;
-  border-radius: 0.6rem;
+  padding: 0;
+  border: 2px solid #18213b;
+  border-radius: 10px;
   background: #fff;
-  color: #232345;
-  font: inherit;
+  color: #18213b;
   cursor: pointer;
 }
 
 .drawing-toolbar button[aria-pressed='true'] {
-  outline: 2px solid #4134b5;
-  outline-offset: 1px;
+  background: #ffcf48;
+  box-shadow: inset 0 0 0 2px #18213b;
 }
 
-.drawing-toolbar button:disabled {
+.drawing-toolbar :disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
 
-.drawing-toolbar .drawing-color {
-  width: 44px;
-  min-width: 44px;
-  height: 44px;
+.drawing-colors {
+  position: static;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 25px;
+  grid-template-rows: repeat(2, 25px);
+  gap: 2px;
+  width: auto;
+  height: auto;
+  margin: 0;
   padding: 0;
-  border: 3px solid #fff;
-  box-shadow: 0 0 0 1px #bdb8aa;
+  overflow: visible;
+  border: 0;
+  background: none;
 }
 
-.drawing-toolbar .drawing-color[aria-pressed='true'] {
-  outline: 2px solid #4134b5;
-  outline-offset: 2px;
+.drawing-colors input {
+  appearance: none;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  border: 1px solid #18213b59;
+  border-radius: 5px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+/* White, then ink: one of the two rings shows up against any color. */
+.drawing-colors input:checked {
+  z-index: 1;
+  border: 2px solid #fff;
+  border-radius: 7px;
+  outline: 3px solid #18213b;
+}
+
+.drawing-colors input:focus-visible {
+  z-index: 2;
+  outline: 4px solid #d23f7c;
+}
+
+.drawing-size {
+  display: flex;
+  flex: 1 1 150px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 260px;
+}
+
+/* As wide as the thickest line, so the slider never moves while it is dragged. */
+.drawing-dot {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+}
+
+.drawing-dot span {
+  border-radius: 50%;
+  outline: 1px solid #18213b80;
+}
+
+.drawing-size input {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  margin: 0;
+  accent-color: #18213b;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.drawing-toolbar .drawing-ink {
+  display: none;
+  box-shadow: inset 0 0 0 3px #fff;
 }
 
 .drawing-surface canvas {
@@ -71,42 +140,51 @@
   cursor: not-allowed;
 }
 
-@media (max-width: 480px) {
+/* Phones: 26 colors are too small for a finger next to everything else, so they open from a button. */
+@media (max-width: 620px), (orientation: landscape) and (max-height: 550px) {
   .drawing-toolbar {
-    display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-    gap: 0.25rem;
+    gap: 6px;
+  }
+
+  .drawing-toolbar .drawing-ink {
+    display: block;
+  }
+
+  .drawing-colors:not(:popover-open) {
+    display: none;
+  }
+
+  .drawing-colors:popover-open {
+    position: fixed;
+    width: fit-content;
+    height: fit-content;
+    grid-auto-columns: 38px;
+    grid-template-rows: repeat(4, 44px);
+    gap: 3px;
+    margin: auto;
+    padding: 10px;
+    border: 3px solid #18213b;
+    border-radius: 16px;
+    background: #fffcf0;
+  }
+
+  .drawing-size {
+    flex-basis: calc(100% - 50px);
+    max-width: none;
   }
 
   .drawing-tool-group {
-    display: contents;
+    flex: 1 1 0;
+    gap: 3px;
+    min-width: 0;
   }
 
-  .drawing-toolbar button {
-    min-width: 44px;
-    min-height: 44px;
-    padding: 0.25rem 0.1rem;
-    font-size: 0.78rem;
+  .drawing-tool-group button {
+    flex: 1 1 0;
   }
 }
 
 @media (max-height: 460px) and (orientation: landscape) {
-  .drawing-toolbar {
-    width: 100%;
-    gap: 0.2rem;
-  }
-
-  .drawing-toolbar button {
-    min-height: 44px;
-    padding: 0.3rem 0.5rem;
-  }
-
-  .drawing-toolbar .drawing-color {
-    width: 44px;
-    min-width: 44px;
-    height: 44px;
-  }
-
   .drawing-surface canvas {
     width: min(100%, 512px, calc(100dvh - 240px));
   }
