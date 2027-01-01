@@ -2,7 +2,7 @@ import { resolve } from 'node:path'
 import { defineConfig } from 'vite'
 
 export default defineConfig({
-  server: { proxy: { '/api/socket-io': { target: 'http://127.0.0.1:3001', ws: true } } },
+  server: { proxy: { '/api/socket-io': { target: `http://127.0.0.1:${process.env.PORT ?? 3001}`, ws: true } } },
   optimizeDeps: {
     // Pre-bundle lazy fallback backends in dev so dynamic import() never triggers a mid-session Vite reload.
     include: ['@tensorflow/tfjs-backend-webgl', '@tensorflow/tfjs-backend-cpu'],

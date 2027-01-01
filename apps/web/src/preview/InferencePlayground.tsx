@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Surface } from '../canvas/Surface'
-import type { Drawing } from '../../../../packages/shared/game.ts'
+import type { Choice, Drawing } from '../../../../packages/shared/game.ts'
 import {
   AiGuessChat,
   DoodleNetRuntime,
@@ -13,6 +13,10 @@ import {
 import './inference.css'
 
 type BackendChoice = 'auto' | InferenceBackend
+type InferencePlaygroundProps = {
+  choice?: Choice
+  onExit?: () => void
+}
 
 const BACKEND_MAP: Record<BackendChoice, readonly InferenceBackend[]> = {
   auto: ['wasm', 'webgl', 'cpu'],
@@ -29,7 +33,7 @@ function formatPct(value: number): string {
   return `${(value * 100).toFixed(1)}%`
 }
 
-export function InferencePlayground() {
+export function InferencePlayground({ choice, onExit }: InferencePlaygroundProps) {
   const pen = useRef<Drawing>(null)
   const runtimeRef = useRef<DoodleNetRuntime | null>(null)
   const schedulerRef = useRef<InferenceScheduler | null>(null)
@@ -101,6 +105,24 @@ export function InferencePlayground() {
     schedulerRef.current?.clear()
   }
 
+  function handleInkChange() {
+    if (runtimeRef.current?.getSnapshot().status !== 'ready') return
+    const scheduler = schedulerRef.current
+    if (!scheduler) return
+    if (scheduler.getState().tick >= scheduler.getState().totalTicks) scheduler.reset()
+    if (!scheduler.getState().running) scheduler.start()
+    void scheduler.step()
+  }
+
+  function handleAskAi() {
+    if (modelState.status !== 'ready' || schedState.isBlank || schedState.inFlight) return
+    const scheduler = schedulerRef.current
+    if (!scheduler) return
+    if (scheduler.getState().tick >= scheduler.getState().totalTicks) scheduler.reset()
+    if (!scheduler.getState().running) scheduler.start()
+    void scheduler.step()
+  }
+
   function handleRestart() {
     pen.current?.clear()
     const scheduler = schedulerRef.current
@@ -158,7 +180,7 @@ export function InferencePlayground() {
       <header className="inf-header">
         <div className="inf-title">
           <b>Lbbirks.io</b>
-          <small>Local Inference Playground</small>
+          <small>Draw and let AI guess</small>
         </div>
         <span
           className="inf-badge"
@@ -178,10 +200,37 @@ export function InferencePlayground() {
         </div>
       )}
 
+      <section className="inf-prompt">
+        <h1>{choice ? `Draw ${choice.label}` : 'Draw something for the AI to guess'}</h1>
+        <p>Draw, then tap “Ask AI to guess”. DoodleNet runs on this device; your sketch stays here.</p>
+      </section>
+
+      <div className="inf-guess-action" aria-live="polite">
+        <div className="inf-guess-box">
+          <div className="inf-guess-label">AI guess</div>
+          <div className="inf-guess-value" data-testid="current-guess">
+            {schedState.displayedGuess ? schedState.displayedGuess.label : '—'}
+          </div>
+          <div className="inf-guess-sub" data-testid="guess-confidence">
+            {schedState.displayedGuess
+              ? `${formatPct(schedState.displayedGuess.confidence)} · ${guessStatus}`
+              : guessStatus}
+          </div>
+        </div>
+        <button
+          type="button"
+          className="inf-ask-button"
+          disabled={modelState.status !== 'ready' || schedState.isBlank || schedState.inFlight}
+          onClick={handleAskAi}
+        >
+          {schedState.inFlight ? 'AI is thinking…' : 'Ask AI to guess'}
+        </button>
+      </div>
+
       <div className="inf-stage">
         <div className="inf-canvas-card">
           <div className="inf-canvas-wrap">
-            <Surface ref={pen} />
+            <Surface ref={pen} onInkChange={handleInkChange} />
           </div>
           <div className="inf-actions">
             <button type="button" onClick={handleClear}>
@@ -190,6 +239,11 @@ export function InferencePlayground() {
             <button type="button" onClick={handleRestart}>
               Restart
             </button>
+            {onExit && (
+              <button type="button" className="inf-secondary-button" onClick={onExit}>
+                Change word
+              </button>
+            )}
           </div>
           <div className="inf-controls">
             <label>
@@ -231,18 +285,6 @@ export function InferencePlayground() {
       <div className="inf-panel" aria-live="polite">
         <div className="inf-telemetry-grid">
           <div className="inf-telemetry-col">
-            <div className="inf-guess-box">
-              <div className="inf-guess-label">Current AI Guess</div>
-              <div className="inf-guess-value" data-testid="current-guess">
-                {schedState.displayedGuess ? schedState.displayedGuess.label : '—'}
-              </div>
-              <div className="inf-guess-sub" data-testid="guess-confidence">
-                {schedState.displayedGuess
-                  ? `${formatPct(schedState.displayedGuess.confidence)} · ${guessStatus}`
-                  : guessStatus}
-              </div>
-            </div>
-
             <div className="inf-guess-label" style={{ marginBottom: '0.4rem' }}>
               Top 5 Predictions
             </div>

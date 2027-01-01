@@ -239,8 +239,8 @@ for (const size of [{ width: 320, height: 640 }, { width: 390, height: 844 }, { 
   })
 }
 
-test('original home route still shows the three word buttons', async ({ page }) => {
-  await page.goto('/')
+test('offline picker still shows the three word buttons', async ({ page }) => {
+  await page.goto('/preview/picker')
   await expect(page.getByRole('button')).toHaveCount(3)
   await expect(page.getByRole('heading')).toHaveText('Pick a word')
 })

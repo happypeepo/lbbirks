@@ -1,0 +1,93 @@
+.gameplay-preview {
+  width: min(100%, 74rem);
+  max-width: none;
+  margin: 0 auto;
+  padding: 0.5rem 0.75rem 1rem;
+  box-sizing: border-box;
+}
+
+.gameplay-preview-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.35rem;
+  color: #232345;
+}
+
+.gameplay-preview-heading strong {
+  font-size: 1.1rem;
+}
+
+.gameplay-preview-heading p {
+  margin: 0.1rem 0 0;
+  color: #5f5b75;
+  font-size: 0.85rem;
+}
+
+.gameplay-preview-heading output,
+.gameplay-preview-controls output {
+  color: #5f5b75;
+  font-size: 0.8rem;
+}
+
+.gameplay-preview-controls {
+  box-sizing: border-box;
+  width: min(100%, 52rem);
+  margin: 0.65rem auto 0;
+  padding: 0.65rem;
+  border: 1px solid #dfd8c8;
+  border-radius: 0.75rem;
+  background: #fffdf7;
+}
+
+.gameplay-preview-controls h2 {
+  margin: 0 0 0.45rem;
+  font-size: 0.95rem;
+}
+
+.gameplay-preview-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-bottom: 0.45rem;
+}
+
+.gameplay-preview-buttons button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0.35rem 0.6rem;
+}
+
+@media (max-width: 480px) {
+  .gameplay-preview {
+    padding: 0.35rem 0.25rem 0.75rem;
+  }
+
+  .gameplay-preview-heading p {
+    display: none;
+  }
+
+  .gameplay-preview-heading output {
+    display: none;
+  }
+
+  .gameplay-preview-heading strong {
+    font-size: 0.85rem;
+  }
+
+  .gameplay-preview-controls {
+    padding: 0.45rem;
+  }
+}
+
+@media (max-height: 460px) and (orientation: landscape) {
+  .gameplay-preview {
+    padding-top: 0.2rem;
+  }
+
+  .gameplay-preview-heading {
+    display: none;
+  }
+}

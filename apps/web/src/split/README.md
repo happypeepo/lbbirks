@@ -1,6 +1,6 @@
 # Split-scene lobby concept
 
-Run `npm run dev` at the repository root, then open `/src/split/` on the Vite URL. The existing picker at `/` and team board at `/preview/board` are unchanged.
+Run `npm run dev` at the repository root, then open `/src/split/` on the Vite URL. For the live game open `/`. The fixture picker and team board are at `/preview/picker` and `/preview/board`.
 
 Play starts a timed local drawing exercise using the existing Surface and three random labels from the 345-class list. Try changing your avatar, drawing on a phone, saving a sketch, or joining INK4. Room screens use fixtures. There is no network play, scoring or AI inference in this design preview.
 

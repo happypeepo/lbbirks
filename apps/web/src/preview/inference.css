@@ -15,6 +15,34 @@
   margin-bottom: 0.75rem;
 }
 
+.inf-prompt {
+  margin-bottom: 0.75rem;
+  margin-top: 0;
+  text-align: center;
+}
+
+.inf-prompt h1 {
+  margin: 0 0 0.3rem;
+  font-size: clamp(1.4rem, 5vw, 2rem);
+}
+
+.inf-prompt p {
+  margin: 0;
+  color: #4f4b66;
+}
+
+.inf-guess-action {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(160px, 220px);
+  align-items: stretch;
+  gap: 0.6rem;
+  margin-bottom: 0.75rem;
+}
+
+.inf-guess-action .inf-guess-box {
+  margin-bottom: 0;
+}
+
 .inf-title {
   display: flex;
   align-items: baseline;
@@ -117,14 +145,27 @@
 }
 
 .inf-canvas-wrap canvas {
-  width: min(100%, 440px, calc(100dvh - 260px));
+  width: min(100%, 440px, calc(100dvh - 340px));
 }
 
 .inf-actions {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
   gap: 0.5rem;
   margin-top: 0.75rem;
+}
+
+.inf-ask-button {
+  background: #287a4b;
+}
+
+.inf-ask-button:hover:not(:disabled) {
+  background: #1f613a;
+}
+
+.inf-secondary-button {
+  background: #e5e0d0;
+  color: #232345;
 }
 
 .inf-controls {
@@ -258,4 +299,179 @@
   width: auto;
   min-height: 38px;
   padding: 0.4rem 0.9rem;
+}
+
+@media (max-width: 480px) {
+  .inf-root {
+    padding: 0.3rem 0.25rem 1rem;
+  }
+
+  .inf-header {
+    margin-bottom: 0.3rem;
+  }
+
+  .inf-title small {
+    display: none;
+  }
+
+  .inf-badge {
+    padding: 0.2rem 0.45rem;
+    font-size: 0.7rem;
+  }
+
+  .inf-prompt {
+    margin-bottom: 0.4rem;
+  }
+
+  .inf-prompt h1 {
+    font-size: 1.2rem;
+  }
+
+  .inf-prompt p {
+    font-size: 0.75rem;
+    line-height: 1.2;
+  }
+
+  .inf-canvas-card,
+  .inf-panel {
+    padding: 0.4rem;
+  }
+
+  .inf-guess-action {
+    grid-template-columns: minmax(0, 1fr) 126px;
+    gap: 0.35rem;
+    margin-bottom: 0.4rem;
+  }
+
+  .inf-guess-box {
+    padding: 0.45rem 0.55rem;
+  }
+
+  .inf-guess-value {
+    font-size: 1.15rem;
+  }
+
+  .inf-guess-sub {
+    font-size: 0.72rem;
+  }
+
+  .inf-ask-button {
+    padding: 0.4rem;
+    font-size: 0.8rem;
+  }
+
+  .inf-canvas-wrap canvas {
+    width: min(100%, 440px, calc(100dvh - 360px));
+  }
+
+  .inf-actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin-top: 0.4rem;
+  }
+
+  .drawing-toolbar {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 0.25rem;
+  }
+
+  .drawing-tool-group {
+    display: contents;
+  }
+
+  .drawing-toolbar button {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0.25rem 0.1rem;
+    font-size: 0.78rem;
+  }
+}
+
+@media (max-height: 460px) and (orientation: landscape) {
+  .inf-root {
+    padding: 0.35rem 0.6rem 0.5rem;
+  }
+
+  .inf-header,
+  .inf-prompt,
+  .inf-guess-action {
+    margin-bottom: 0.2rem;
+  }
+
+  .inf-prompt {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem;
+    text-align: left;
+  }
+
+  .inf-prompt h1 {
+    flex: 0 0 auto;
+    font-size: 1.15rem;
+  }
+
+  .inf-prompt p {
+    font-size: 0.8rem;
+    text-align: right;
+  }
+
+  .inf-guess-action {
+    grid-template-columns: minmax(0, 1fr) 160px;
+    align-items: center;
+  }
+
+  .inf-guess-box {
+    display: flex;
+    align-items: baseline;
+    gap: 0.45rem;
+    padding: 0.3rem 0.55rem;
+  }
+
+  .inf-guess-label {
+    font-size: 0.68rem;
+  }
+
+  .inf-guess-value {
+    font-size: 1rem;
+    margin-top: 0;
+  }
+
+  .inf-guess-sub {
+    display: none;
+  }
+
+  .inf-canvas-wrap canvas {
+    width: min(100%, 260px, calc(100dvh - 250px));
+  }
+
+  .inf-grid {
+    gap: 0.35rem;
+  }
+
+  .inf-canvas-card,
+  .inf-panel {
+    padding: 0.5rem;
+  }
+
+  .inf-actions {
+    margin-top: 0.35rem;
+  }
+
+  .drawing-toolbar {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 0.2rem;
+  }
+
+  .drawing-tool-group {
+    display: contents;
+  }
+
+  .drawing-toolbar button {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0.2rem 0.1rem;
+    font-size: 0.75rem;
+  }
 }

@@ -1,3 +1,4 @@
+import type { Look } from '../../../../packages/shared/avatar.ts'
 const paths = {
   help: "M8 9a4 4 0 1 1 6 3.5c-1.5.9-2 1.3-2 3M12 19v.1",
   speaker:"M3 9h4l5-5v16l-5-5H3z M16 9q3 3 0 6 M19 5q7 7 0 14",
@@ -25,7 +26,7 @@ export function Logo() {
   </div>
 }
 
-export type Look = [number,number,number]
+export type { Look }
 export const palette=['#ffda39','#fd8ba5','#63dfa8','#be9bff','#ff9456','#7fdef7']
 export function Critter({look:[hat,face,color]}:{look:Look}) {
   return <svg className="critter" viewBox="0 0 180 160" fill="none" stroke="#19213a" strokeWidth="4.3" strokeLinejoin="round" strokeLinecap="round" aria-label="Player avatar" role="img">

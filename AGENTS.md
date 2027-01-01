@@ -13,10 +13,10 @@ Determine the contributor from their request, current task branch or authenticat
 | Owner | Edit here | Start without waiting |
 |---|---|---|
 | Medhansh @meddebug | apps/web/src/canvas and gameplay | /preview/board uses a real pointer surface. Next add undo, eraser, sizes, timer and live guess display. |
-| Mrudula @mru303 | apps/web/src/pages and components, apps/web/public/art | / uses sampleRoom and sampleOffers. Own home, lobby, choice, results, visual theme and accessibility. |
+| Mrudula @mru303 | apps/web/src/pages and components, apps/web/public/art | /preview/picker uses sampleRoom and sampleOffers. /src/pages/preview.html is the offline screen harness. Own home, lobby, choice, results, visual theme and accessibility. |
 | Bhoumik @happypeepo | apps/server, web ai, networking, main.tsx, models, packages, CI and root config | Wire client and server through packages/shared/game.ts. Maintain offline previews. |
 
-Everyone owns tests for their feature. Use separate test files per task under tests/*.test.ts or tests/e2e/*.spec.ts. Keep local styles scoped. Preserve existing component props and exports. Bhoumik owns shared wiring, dependency changes and lockfile coordination. For a missing dependency on another feature, create a typed fixture or adapter in your area, document the needed interface in the PR and continue with the preview. Keep fake data out of live matches. Do not wait for someone else to merge.
+Everyone owns tests for their feature. Use separate test files per task under tests/*.test.ts or tests/e2e/*.spec.ts. Keep local styles scoped. Both / and /play/ mount the live game. Reuse the artwork, fonts, avatar picker and controls in apps/web/src/split and the live layout in apps/web/src/play for any new player screen. Preserve existing component props and exports. Bhoumik owns shared wiring, dependency changes and lockfile coordination. For a missing dependency on another feature, create a typed fixture or adapter in your area, document the needed interface in the PR and continue with the preview. Keep fake data out of live matches. Do not wait for someone else to merge.
 
 ## Stay synced with `origin/main`
 

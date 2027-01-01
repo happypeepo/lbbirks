@@ -1,4 +1,5 @@
 import labels from '../vocabulary/categories.json' with { type: 'json' }
+import type { DrawingStroke } from './strokes.ts'
 
 export const categories: readonly string[] = Object.freeze(labels)
 export const tickMs = 500
@@ -7,7 +8,12 @@ export type Choice = { id: number; label: string }
 export type Offers = readonly [Choice, Choice, Choice]
 export type Guess = { id: number; confidence: number; tick: number }
 export type Player = { id: string; name: string; score: number }
-export type Drawing = { snapshot(): ImageData; clear(): void }
+export type Drawing = {
+  snapshot(): ImageData
+  /** What is on the board now, oldest first, including a line still being drawn. */
+  strokes(): readonly DrawingStroke[]
+  clear(): void
+}
 export type Room = { code: string; players: Player[] }
 
 export function threshold(tick: number) {

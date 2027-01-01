@@ -1,3 +1,4 @@
+import type { Look } from '../../../../packages/shared/avatar.ts'
 import { io, type ManagerOptions, type Socket, type SocketOptions } from 'socket.io-client'
 import {
   SOCKET_PATH,
@@ -285,7 +286,8 @@ export class RoomStore {
 
   async createRoom(
     name: string,
-    settings?: Partial<MatchSettings>
+    settings?: Partial<MatchSettings>,
+    look?: Look
   ): Promise<AckResult<RoomSessionAck>> {
     const seq = ++this.sessionSeq
     this.manualSessionActionInFlight = true
@@ -293,7 +295,7 @@ export class RoomStore {
       const connected = await this.ensureConnected()
       if (!connected.ok) return connected
 
-      const payload = settings ? { name, settings } : { name }
+      const payload = { name, ...(settings && { settings }), ...(look && { look }) }
       const res = await this.emitAck<RoomSessionAck>('room:create', payload)
       if (!this.disposed && seq === this.sessionSeq) {
         this.applySessionAck(res)
@@ -304,14 +306,14 @@ export class RoomStore {
     }
   }
 
-  async joinRoom(code: string, name: string): Promise<AckResult<RoomSessionAck>> {
+  async joinRoom(code: string, name: string, look?: Look): Promise<AckResult<RoomSessionAck>> {
     const seq = ++this.sessionSeq
     this.manualSessionActionInFlight = true
     try {
       const connected = await this.ensureConnected()
       if (!connected.ok) return connected
 
-      const res = await this.emitAck<RoomSessionAck>('room:join', { code, name })
+      const res = await this.emitAck<RoomSessionAck>('room:join', { code, name, ...(look && { look }) })
       if (!this.disposed && seq === this.sessionSeq) {
         this.applySessionAck(res)
       }

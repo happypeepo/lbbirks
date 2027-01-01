@@ -1,0 +1,356 @@
+.drawing-board {
+  display: block;
+  width: min(100%, 72rem);
+  margin: 0 auto;
+  padding: 0.75rem;
+  color: #232345;
+  box-sizing: border-box;
+  justify-items: stretch;
+  gap: 0;
+}
+
+.drawing-board-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 0.65rem;
+}
+
+.drawing-board-heading h1,
+.drawing-board-heading p {
+  margin: 0;
+}
+
+.drawing-board-heading h1 {
+  font-size: clamp(1.4rem, 4vw, 2rem);
+}
+
+.drawing-board-heading > div > p {
+  margin-top: 0.15rem;
+  color: #5f5b75;
+}
+
+.drawing-round-state {
+  padding: 0.4rem 0.7rem;
+  border-radius: 999px;
+  background: #e8f3e9;
+  color: #245b33;
+  font-weight: 700;
+}
+
+.drawing-board[data-round-state='waiting'] .drawing-round-state {
+  background: #f6efcf;
+  color: #69550a;
+}
+
+.drawing-board[data-round-state='finished'] .drawing-round-state,
+.drawing-board[data-round-state='locked'] .drawing-round-state {
+  background: #eee9fa;
+  color: #443a70;
+}
+
+.drawing-board-hud {
+  display: block;
+  justify-items: stretch;
+  gap: 0;
+  margin-top: 0;
+  margin-bottom: 0.65rem;
+}
+
+.drawing-board-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.4rem;
+  margin: 0;
+}
+
+.drawing-board-stats > div {
+  min-width: 0;
+  padding: 0.45rem 0.6rem;
+  border-radius: 0.65rem;
+  background: #fffdf7;
+  border: 1px solid #dfd8c8;
+}
+
+.drawing-board-stats dt {
+  color: #5f5b75;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.drawing-board-stats dd {
+  margin: 0.15rem 0 0;
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.drawing-player-list {
+  display: grid;
+  gap: 0.2rem;
+  max-height: 7.25rem;
+  overflow-y: auto;
+  box-sizing: border-box;
+  width: min(100%, 512px);
+  margin: 0.35rem auto 0;
+  padding: 0.35rem 0.55rem;
+  border: 1px solid #dfd8c8;
+  border-radius: 0.65rem;
+  background: #fffdf7;
+  list-style: none;
+}
+
+.drawing-player-list li {
+  display: grid;
+  grid-template-columns: minmax(4rem, 1fr) auto minmax(6rem, 1.2fr) auto;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.78rem;
+}
+
+.drawing-player-list li > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drawing-player-list li > :not(:first-child) {
+  color: #5f5b75;
+}
+
+.drawing-board-guesses {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(180px, 0.8fr);
+  align-items: center;
+  justify-items: stretch;
+  gap: 0.65rem;
+  width: 100%;
+  margin-top: 0;
+  margin-bottom: 0.6rem;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid #d5cbf5;
+  border-radius: 0.7rem;
+  background: #f3effc;
+}
+
+.drawing-board-guesses h2 {
+  margin: 0 0 0.15rem;
+  color: #534c78;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.drawing-current-guess {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.45rem;
+}
+
+.drawing-current-guess strong {
+  font-size: 1.2rem;
+}
+
+.drawing-current-guess span {
+  color: #4f4b66;
+  font-size: 0.8rem;
+}
+
+.drawing-guess-history {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  max-height: 3.5rem;
+  overflow: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.drawing-guess-history li {
+  display: flex;
+  gap: 0.3rem;
+  align-items: center;
+  padding: 0.2rem 0.4rem;
+  border-radius: 999px;
+  background: #fff;
+  font-size: 0.75rem;
+}
+
+.drawing-board-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem;
+  width: min(100%, 512px);
+  margin: 0.5rem auto 0;
+}
+
+.drawing-board-actions button {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.drawing-board-actions button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+@media (max-width: 680px) {
+  .drawing-board {
+    padding: 0.5rem 0.35rem;
+  }
+
+  .drawing-board-hud {
+    margin-bottom: 0.35rem;
+  }
+
+  .drawing-board-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .drawing-board-stats > div {
+    padding: 0.25rem 0.45rem;
+  }
+
+  .drawing-board-stats dt {
+    font-size: 0.68rem;
+  }
+
+  .drawing-board-stats dd {
+    margin-top: 0.05rem;
+    font-size: 0.85rem;
+  }
+
+  .drawing-board-heading {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.25rem;
+  }
+
+  .drawing-board-heading h1 {
+    font-size: 1.25rem;
+  }
+
+  .drawing-round-state {
+    padding: 0.25rem 0.55rem;
+    font-size: 0.8rem;
+  }
+
+  .drawing-board-guesses {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.2rem;
+    padding: 0.3rem 0.5rem;
+  }
+
+  .drawing-board-guesses h2 {
+    display: none;
+  }
+
+  .drawing-current-guess strong {
+    font-size: 1rem;
+  }
+
+  .drawing-current-guess span {
+    font-size: 0.72rem;
+  }
+}
+
+@media (orientation: portrait) and (max-height: 700px) {
+  .drawing-board .drawing-surface canvas {
+    width: min(100%, 512px, calc(100dvh - 430px));
+  }
+}
+
+@media (max-height: 460px) and (orientation: landscape) {
+  .drawing-board {
+    padding: 0.2rem 0.5rem;
+  }
+
+  .drawing-board-heading {
+    gap: 0.3rem;
+    margin-bottom: 0.2rem;
+  }
+
+  .drawing-board-heading h1 {
+    font-size: 1rem;
+  }
+
+  .drawing-board-heading > div > p {
+    margin-top: 0;
+    font-size: 0.7rem;
+  }
+
+  .drawing-round-state {
+    padding: 0.2rem 0.5rem;
+    font-size: 0.72rem;
+  }
+
+  .drawing-board-hud {
+    margin-bottom: 0.2rem;
+  }
+
+  .drawing-board-stats {
+    gap: 0.2rem;
+  }
+
+  .drawing-board-stats > div {
+    padding: 0.15rem 0.35rem;
+  }
+
+  .drawing-board-stats dt {
+    font-size: 0.62rem;
+  }
+
+  .drawing-board-stats dd {
+    margin-top: 0;
+    font-size: 0.8rem;
+  }
+
+  .drawing-board-stat--round-points {
+    display: none;
+  }
+
+  .drawing-board-guesses {
+    grid-template-columns: minmax(0, 1fr) minmax(160px, 0.7fr);
+    gap: 0.3rem;
+    margin-bottom: 0.2rem;
+    padding: 0.15rem 0.4rem;
+  }
+
+  .drawing-board-guesses h2 {
+    display: none;
+  }
+
+  .drawing-current-guess strong {
+    font-size: 1rem;
+  }
+
+  .drawing-current-guess span {
+    font-size: 0.68rem;
+  }
+
+  .drawing-board .drawing-surface {
+    gap: 0.25rem;
+  }
+
+  .drawing-board .drawing-surface canvas {
+    width: min(100%, 512px, calc(100dvh - 270px));
+  }
+
+  .drawing-board-actions {
+    margin-top: 0.2rem;
+  }
+
+  .drawing-player-list {
+    max-height: 2.2rem;
+    margin-top: 0.2rem;
+  }
+
+  .drawing-player-list li {
+    font-size: 0.68rem;
+  }
+}

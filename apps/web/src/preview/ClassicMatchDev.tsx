@@ -510,7 +510,12 @@ function ClassicMatchInner() {
           <div className="cm-board-layout">
             <div className="cm-canvas-col">
               <div className="cm-surface-wrap" {...stroke.handlers}>
-                <Surface ref={drawingRef} />
+                <Surface
+                  ref={drawingRef}
+                  disabled={stroke.locked || game.eliminated}
+                  roundId={`${game.round}:${game.selectedWord?.id}`}
+                  undoable={game.mode !== 'one_stroke'}
+                />
                 {game.eliminated && (
                   <div className="cm-stroke-lock">
                     <span>Spectating — canvas locked</span>
