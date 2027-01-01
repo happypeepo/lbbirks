@@ -93,7 +93,8 @@ test('a player who is done watches the others draw, undo and clear, live', async
   await drawLine(sam.page, 0.5, true)
   await sees(ari, long, [0.3, 0.5])
   await sam.page.mouse.up()
-  await expect(ari.page.locator('main')).not.toContainText(sam.word())
+  // Whole visible words only: "ear" is a word to draw, and is also part of the hidden Clear button.
+  await expect(ari.page.locator('main')).not.toContainText(new RegExp(`\\b${sam.word()}\\b`, 'i'), { useInnerText: true })
 
   for (const [width, height] of [[320, 568], [390, 844], [844, 390], [1280, 720]]) {
     await ari.page.setViewportSize({ width, height })
