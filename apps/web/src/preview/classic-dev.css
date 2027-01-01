@@ -186,6 +186,13 @@
   gap: 0.45rem;
 }
 
+.cm-scroll-list {
+  max-height: 280px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 0.2rem;
+}
+
 .cm-list-item {
   display: flex;
   flex-wrap: wrap;
@@ -196,6 +203,112 @@
   border: 1px solid #e6e0ce;
   border-radius: 8px;
   background: #faf8f1;
+  min-width: 0;
+}
+
+.cm-summary-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.cm-summary-bar h1 {
+  margin: 0;
+}
+
+.cm-roster-grid {
+  list-style: none;
+  margin: 0;
+  padding: 0 0.2rem 0 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 0.4rem;
+  max-height: 220px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.cm-roster-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+  padding: 0.38rem 0.55rem;
+  border: 1px solid #e6e0ce;
+  border-radius: 8px;
+  background: #faf8f1;
+  font-size: 0.85rem;
+  min-width: 0;
+}
+
+.cm-player-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cm-row-you {
+  border-color: #4134b5;
+  background: #eeecff;
+}
+
+.cm-players-drawer {
+  border: 1px solid #e6e0ce;
+  border-radius: 8px;
+  background: #faf8f1;
+  padding: 0.45rem 0.55rem;
+}
+
+.cm-players-toggle {
+  width: 100%;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  cursor: pointer;
+  font-size: 0.85rem;
+}
+
+.cm-players-toggle:hover {
+  background: transparent;
+}
+
+.cm-chip-grid {
+  list-style: none;
+  margin: 0.45rem 0 0;
+  padding: 0 0.15rem 0 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(115px, 1fr));
+  gap: 0.3rem;
+  max-height: 150px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.cm-player-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem;
+  padding: 0.25rem 0.45rem;
+  border: 1px solid #e6e0ce;
+  border-radius: 999px;
+  background: #ffffff;
+  font-size: 0.78rem;
+  min-width: 0;
+}
+
+.cm-player-chip--solved {
+  border-color: #7cc99e;
+  background: #eefaf3;
 }
 
 .cm-board-layout {
@@ -300,6 +413,15 @@
 @media (max-width: 720px) {
   .cm-board-layout {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .cm-roster-grid {
+    grid-template-columns: repeat(auto-fill, minmax(145px, 1fr));
+    max-height: 180px;
+  }
+
+  .cm-scroll-list {
+    max-height: 240px;
   }
 }
 

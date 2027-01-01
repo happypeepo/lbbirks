@@ -183,7 +183,7 @@ test('protocol runtime validators reject malformed payloads and image blobs', ()
   assert.equal(validateClockSync({ clientSentAt: Number.POSITIVE_INFINITY }).ok, false)
 })
 
-test('engine enforces room lifecycle, 2–8 cap, host transfer, and model/ready gates', () => {
+test('engine enforces room lifecycle, 2–32 cap, host transfer, and model/ready gates', () => {
   const clock = new FakeClock(10_000)
   const closed: RoomClosedEvent[] = []
   const engine = new MultiplayerEngine({
@@ -217,16 +217,16 @@ test('engine enforces room lifecycle, 2–8 cap, host transfer, and model/ready 
   assert.equal(soloStart.ok, false)
   if (!soloStart.ok) assert.equal(soloStart.code, 'NOT_ENOUGH_PLAYERS')
 
-  // Join players 2..8
-  for (let i = 2; i <= 8; i++) {
+  // Join players 2..32
+  for (let i = 2; i <= 32; i++) {
     const j = engine.joinRoom(`s${i}`, code, `P${i}`)
     assert.equal(j.ok, true)
   }
 
-  // 9th player rejected
-  const ninth = engine.joinRoom('s9', code, 'P9')
-  assert.equal(ninth.ok, false)
-  if (!ninth.ok) assert.equal(ninth.code, 'ROOM_FULL')
+  // 33rd player rejected cleanly at cap 32
+  const thirtyThird = engine.joinRoom('s33', code, 'P33')
+  assert.equal(thirtyThird.ok, false)
+  if (!thirtyThird.ok) assert.equal(thirtyThird.code, 'ROOM_FULL')
 
   // Non-host cannot update settings or start
   const guestSettings = engine.updateSettings('s2', { roundCount: 5 })
@@ -242,7 +242,7 @@ test('engine enforces room lifecycle, 2–8 cap, host transfer, and model/ready 
   assert.equal(modelBlocked.ok, false)
   if (!modelBlocked.ok) assert.equal(modelBlocked.code, 'MODELS_NOT_READY')
 
-  for (let i = 2; i <= 8; i++) engine.setModelReady(`s${i}`, true)
+  for (let i = 2; i <= 32; i++) engine.setModelReady(`s${i}`, true)
 
   // Ready gate when a player explicitly unreadies
   engine.setReady('s3', false)
@@ -254,7 +254,7 @@ test('engine enforces room lifecycle, 2–8 cap, host transfer, and model/ready 
   // Host leaves -> host transfers to s2
   engine.leaveRoom('s1')
   const stateAfterLeave = engine.getRoomState(code)!
-  assert.equal(stateAfterLeave.players.length, 7)
+  assert.equal(stateAfterLeave.players.length, 31)
   assert.equal(stateAfterLeave.hostId, stateAfterLeave.players[0].id)
 
   // New host (s2) can update settings and start
@@ -264,7 +264,7 @@ test('engine enforces room lifecycle, 2–8 cap, host transfer, and model/ready 
   assert.equal(started.ok, true)
 
   // Cannot join once match started
-  const lateJoin = engine.joinRoom('s10', code, 'Late')
+  const lateJoin = engine.joinRoom('s34', code, 'Late')
   assert.equal(lateJoin.ok, false)
   if (!lateJoin.ok) assert.equal(lateJoin.code, 'GAME_IN_PROGRESS')
 
@@ -929,4 +929,544 @@ test('verifier edge cases: transient disconnect preservation, lobby grace, zero 
   engine.dispose()
   assert.equal(clock.pendingCount(), 0)
   assert.equal(closed.length, 0)
+})
+
+test('engine 32-player 10-round stress: cap, disjoint & non-repeating word pool, zero wrong-guess broadcasts, ties, misses, and rematch', () => {
+  const clock = new FakeClock(400_000)
+  const privateBySocket = new Map<string, PrivatePlayerState>()
+  let roomStateBroadcasts = 0
+
+  const engine = new MultiplayerEngine({
+    clock,
+    rng: makeRng(3232),
+    tokenFactory: makeTokenFactory(),
+    hooks: {
+      onRoomState: () => {
+        roomStateBroadcasts++
+      },
+      onPlayerPrivate: (socketId, state) => privateBySocket.set(socketId, state),
+    },
+  })
+
+  const host = engine.createRoom('s1', 'P1', {
+    roundCount: 10,
+    roundDurationSec: 60,
+    wordSelectionMs: 10_000,
+    countdownMs: 0,
+    roundResultsMs: 1_000,
+  })
+  assert.equal(host.ok, true)
+  if (!host.ok) return
+  const code = host.room.code
+  engine.setModelReady('s1', true)
+
+  for (let i = 2; i <= 32; i++) {
+    assert.equal(engine.joinRoom(`s${i}`, code, `P${i}`).ok, true)
+    engine.setModelReady(`s${i}`, true)
+  }
+
+  // 33rd player rejected cleanly at cap 32
+  const overflow = engine.joinRoom('s33', code, 'P33')
+  assert.equal(overflow.ok, false)
+  if (!overflow.ok) assert.equal(overflow.code, 'ROOM_FULL')
+
+  // No-op duplicate setModelReady should not broadcast room:state
+  const broadcastsBeforeNoop = roomStateBroadcasts
+  const noopRes = engine.setModelReady('s1', true)
+  assert.equal(noopRes.ok, true)
+  assert.equal(roomStateBroadcasts, broadcastsBeforeNoop)
+
+  assert.equal(engine.startMatch('s1').ok, true)
+
+  const perPlayerSeen = Array.from({ length: 32 }, () => new Set<number>())
+  const globalSeen = new Set<number>()
+  const expectedScores = new Array<number>(32).fill(0)
+
+  for (let round = 1; round <= 10; round++) {
+    const room = engine.getRoomState(code)!
+    assert.equal(room.phase, 'WORD_SELECTION')
+    assert.equal(room.round, round)
+
+    const roundOffered = new Set<number>()
+    for (let i = 1; i <= 32; i++) {
+      const priv = privateBySocket.get(`s${i}`)!
+      assert.equal(priv.round, round)
+      assert.equal(priv.offers?.length, 3)
+      for (const c of priv.offers!) {
+        assert.equal(roundOffered.has(c.id), false, `Duplicate offer ${c.id} in round ${round}`)
+        assert.equal(perPlayerSeen[i - 1].has(c.id), false, `Player P${i} repeated offer ${c.id} in round ${round}`)
+        roundOffered.add(c.id)
+        perPlayerSeen[i - 1].add(c.id)
+        globalSeen.add(c.id)
+      }
+      assert.equal(engine.selectWord(`s${i}`, { round, categoryId: priv.offers![0].id }).ok, true)
+    }
+
+    assert.equal(roundOffered.size, 96)
+    if (round === 3) assert.equal(globalSeen.size, 288)
+    if (round === 4) assert.equal(globalSeen.size, 345)
+
+    assert.equal(engine.getRoomState(code)!.phase, 'DRAWING')
+
+    if (round === 1) {
+      // Wrong guesses from all 32 players must NEVER broadcast room:state
+      const beforeWrong = roomStateBroadcasts
+      for (let i = 1; i <= 32; i++) {
+        const targetId = privateBySocket.get(`s${i}`)!.selectedWord!.id
+        const wrong = engine.submitGuess(`s${i}`, {
+          round,
+          tick: 1,
+          categoryId: (targetId + 1) % 345,
+          confidence: 0.9,
+        })
+        assert.equal(wrong.ok, true)
+        if (wrong.ok) {
+          assert.equal(wrong.matched, false)
+          assert.equal(wrong.points, 0)
+        }
+      }
+      assert.equal(roomStateBroadcasts, beforeWrong)
+
+      // Staggered tied solves at tick 2 (players 1..16) and tick 5 (players 17..32)
+      clock.advanceBy(500) // tick 2
+      for (let i = 1; i <= 16; i++) {
+        const targetId = privateBySocket.get(`s${i}`)!.selectedWord!.id
+        const res = engine.submitGuess(`s${i}`, { round, tick: 2, categoryId: targetId, confidence: 0.9 })
+        assert.equal(res.ok, true)
+        expectedScores[i - 1] += classicPoints(2, 120)
+      }
+      clock.advanceBy(1_500) // tick 5
+      for (let i = 17; i <= 32; i++) {
+        const targetId = privateBySocket.get(`s${i}`)!.selectedWord!.id
+        const res = engine.submitGuess(`s${i}`, { round, tick: 5, categoryId: targetId, confidence: 0.85 })
+        assert.equal(res.ok, true)
+        expectedScores[i - 1] += classicPoints(5, 120)
+      }
+      const r1Summary = engine.getRoomState(code)!
+      assert.equal(r1Summary.phase, 'ROUND_RESULTS')
+      assert.equal(r1Summary.roundSummary?.endedReason, 'all_solved')
+    } else if (round === 2) {
+      // 24 solve at tick 10, 8 miss via timeout
+      clock.advanceBy(4_500) // tick 10
+      for (let i = 1; i <= 24; i++) {
+        const targetId = privateBySocket.get(`s${i}`)!.selectedWord!.id
+        assert.equal(engine.submitGuess(`s${i}`, { round, tick: 10, categoryId: targetId, confidence: 0.8 }).ok, true)
+        expectedScores[i - 1] += classicPoints(10, 120)
+      }
+      clock.advanceBy(55_500) // timeout
+      const r2Summary = engine.getRoomState(code)!
+      assert.equal(r2Summary.phase, 'ROUND_RESULTS')
+      assert.equal(r2Summary.roundSummary?.endedReason, 'timeout')
+      assert.equal(r2Summary.roundSummary?.players.filter(p => !p.solved).length, 8)
+    } else {
+      // All 32 solve concurrently at tick 1
+      for (let i = 1; i <= 32; i++) {
+        const targetId = privateBySocket.get(`s${i}`)!.selectedWord!.id
+        assert.equal(engine.submitGuess(`s${i}`, { round, tick: 1, categoryId: targetId, confidence: 0.95 }).ok, true)
+        expectedScores[i - 1] += classicPoints(1, 120)
+      }
+      assert.equal(engine.getRoomState(code)!.phase, 'ROUND_RESULTS')
+    }
+
+    clock.advanceBy(1_000) // roundResultsMs -> next round or GAME_RESULTS
+  }
+
+  for (let i = 0; i < 32; i++) {
+    assert.equal(perPlayerSeen[i].size, 30, `Player P${i + 1} expected 30 unique offers over 10 rounds`)
+  }
+  assert.equal(globalSeen.size, 345)
+
+  const finalRoom = engine.getRoomState(code)!
+  assert.equal(finalRoom.phase, 'GAME_RESULTS')
+  assert.equal(finalRoom.leaderboard.length, 32)
+  // Top 16 tied at rank 1, next 8 tied at rank 17, bottom 8 tied at rank 25
+  assert.equal(finalRoom.leaderboard[0].rank, 1)
+  assert.equal(finalRoom.leaderboard[15].rank, 1)
+  assert.equal(finalRoom.leaderboard[16].rank, 17)
+  assert.equal(finalRoom.leaderboard[23].rank, 17)
+  assert.equal(finalRoom.leaderboard[24].rank, 25)
+  assert.equal(finalRoom.leaderboard[31].rank, 25)
+  for (let i = 0; i < 32; i++) {
+    const entry = finalRoom.leaderboard.find(e => e.name === `P${i + 1}`)!
+    assert.equal(entry.score, expectedScores[i])
+  }
+
+  const rematch = engine.rematch('s1')
+  assert.equal(rematch.ok, true)
+  if (rematch.ok) {
+    assert.equal(rematch.room.phase, 'LOBBY')
+    assert.equal(rematch.room.players.length, 32)
+    assert.ok(rematch.room.players.every(p => p.score === 0))
+  }
+
+  engine.dispose()
+  assert.equal(clock.pendingCount(), 0)
+})
+
+test('Socket.IO 24-simultaneous-client match: 5 rounds (>345 offers), wire privacy, wrong-guess silence, ties/staggered/miss scoring, and rematch', { timeout: 20_000 }, async t => {
+  const server = createApp({
+    engine: {
+      rng: makeRng(2424),
+      disconnectGraceMs: 120,
+      emptyRoomTtlMs: 5_000,
+    },
+  })
+  const url = await server.listen({ port: 0, host: '127.0.0.1' })
+  const allClients: TypedClient[] = []
+
+  const connectClient = async (): Promise<TypedClient> => {
+    const socket: TypedClient = io(url, {
+      forceNew: true,
+      transports: ['websocket'],
+      autoConnect: false,
+    })
+    allClients.push(socket)
+    const cfgWait = waitForEvent(socket, 'config')
+    socket.connect()
+    await cfgWait
+    return socket
+  }
+
+  t.after(async () => {
+    allClients.forEach(c => c.close())
+    await server.close()
+  })
+
+  // Connect 24 real Socket.IO clients concurrently
+  const sockets = await Promise.all(Array.from({ length: 24 }, () => connectClient()))
+
+  const created = (await emitAck(sockets[0], 'room:create', {
+    name: 'P1',
+    settings: {
+      roundCount: 5,
+      roundDurationSec: 15,
+      wordSelectionMs: 5_000,
+      countdownMs: 40,
+      roundResultsMs: 40,
+    },
+  })) as AckResult<{ room: PublicRoomState; playerId: string; reconnectToken: string }>
+  assert.equal(created.ok, true)
+  if (!created.ok) return
+  const code = created.room.code
+
+  // Remaining 23 join concurrently
+  const joinAcks = (await Promise.all(
+    sockets.slice(1).map((s, idx) => emitAck(s, 'room:join', { code, name: `P${idx + 2}` }))
+  )) as Array<AckResult<{ room: PublicRoomState; playerId: string; reconnectToken: string }>>
+  for (const ack of joinAcks) assert.equal(ack.ok, true)
+
+  const sessions = [
+    { playerId: created.playerId, reconnectToken: created.reconnectToken },
+    ...joinAcks.map(a => {
+      if (!a.ok) throw new Error('join failed')
+      return { playerId: a.playerId, reconnectToken: a.reconnectToken }
+    }),
+  ]
+
+  // Strict wire privacy tracker across all 24 sockets
+  const receivedPrivate = sockets.map(() => [] as PrivatePlayerState[])
+  sockets.forEach((s, idx) => {
+    s.on('player:private', state => receivedPrivate[idx].push(state))
+  })
+
+  // All 24 set modelReady concurrently
+  const readyAcks = (await Promise.all(
+    sockets.map(s => emitAck(s, 'player:setModelReady', { modelReady: true }))
+  )) as Array<AckResult<{ room: PublicRoomState }>>
+  for (const ack of readyAcks) assert.equal(ack.ok, true)
+
+  const perPlayerSeen = Array.from({ length: 24 }, () => new Set<number>())
+  const globalSeen = new Set<number>()
+  const expectedScores = new Array<number>(24).fill(0)
+  const totalTicks = 30
+
+  // Start 5-round match (24 * 3 * 5 = 360 offers > 345 DoodleNet categories)
+  let nextOffersWaiters = sockets.map(s =>
+    waitForEvent(s, 'player:private', p => p.round === 1 && Array.isArray(p.offers))
+  )
+  const startAck = (await emitAck(sockets[0], 'match:start')) as AckResult<{ room: PublicRoomState }>
+  assert.equal(startAck.ok, true)
+
+  for (let round = 1; round <= 5; round++) {
+    const roundOffers = await Promise.all(nextOffersWaiters)
+
+    // Verify 100% disjointness within round + zero personal repeats + strict wire privacy
+    const roundIds = new Set<number>()
+    for (let i = 0; i < 24; i++) {
+      const priv = roundOffers[i]
+      assert.equal(priv.playerId, sessions[i].playerId)
+      assert.equal(priv.offers?.length, 3)
+      for (const c of priv.offers!) {
+        assert.equal(roundIds.has(c.id), false, `Round ${round} duplicated category ${c.id}`)
+        assert.equal(perPlayerSeen[i].has(c.id), false, `Player ${i + 1} repeated category ${c.id} in round ${round}`)
+        roundIds.add(c.id)
+        perPlayerSeen[i].add(c.id)
+        globalSeen.add(c.id)
+      }
+      assert.ok(receivedPrivate[i].every(m => m.playerId === sessions[i].playerId))
+    }
+    assert.equal(roundIds.size, 72)
+
+    // All 24 select words concurrently -> synchronized DRAWING
+    const drawingWaiters = sockets.map(s =>
+      waitForEvent(s, 'room:state', r => r.phase === 'DRAWING' && r.round === round)
+    )
+    const selectAcks = (await Promise.all(
+      sockets.map((s, i) =>
+        emitAck(s, 'word:select', { round, categoryId: roundOffers[i].offers![0].id })
+      )
+    )) as Array<AckResult<{ round: number }>>
+    for (const ack of selectAcks) assert.equal(ack.ok, true)
+
+    const drawingStates = await Promise.all(drawingWaiters)
+    const startAt = drawingStates[0].roundStartAt!
+    for (const st of drawingStates) assert.equal(st.roundStartAt, startAt)
+
+    // Arm waiters for next round offers or GAME_RESULTS before finishing this round
+    if (round < 5) {
+      nextOffersWaiters = sockets.map(s =>
+        waitForEvent(s, 'player:private', p => p.round === round + 1 && Array.isArray(p.offers))
+      )
+    }
+    const roundEndWaiter = waitForEvent(
+      sockets[0],
+      'room:state',
+      r => r.phase === 'ROUND_RESULTS' && r.round === round
+    )
+    const gameResultsWaiter =
+      round === 5 ? waitForEvent(sockets[0], 'room:state', r => r.phase === 'GAME_RESULTS') : null
+
+    if (round === 1) {
+      // Wrong guesses from all 24 must NOT broadcast room:state
+      let wrongBroadcasts = 0
+      const onState = () => {
+        wrongBroadcasts++
+      }
+      sockets[0].on('room:state', onState)
+      const wrongAcks = (await Promise.all(
+        sockets.map((s, i) =>
+          emitAck(s, 'guess:submit', {
+            round,
+            tick: 1,
+            categoryId: (roundOffers[i].offers![0].id + 1) % 345,
+            confidence: 0.9,
+          })
+        )
+      )) as Array<AckResult<{ matched: boolean; solved: boolean; points: number }>>
+      sockets[0].off('room:state', onState)
+      for (const ack of wrongAcks) {
+        assert.equal(ack.ok, true)
+        if (ack.ok) {
+          assert.equal(ack.matched, false)
+          assert.equal(ack.points, 0)
+        }
+      }
+      assert.equal(wrongBroadcasts, 0)
+
+      // Advance one real tick (550ms -> serverTick = 2) so tick 2 and tick 3 are both valid staggered tiers
+      await new Promise(resolve => setTimeout(resolve, 550))
+      const solveAcks = (await Promise.all(
+        sockets.map((s, i) => {
+          const tick = i < 12 ? 2 : 3
+          expectedScores[i] += classicPoints(tick, totalTicks)
+          return emitAck(s, 'guess:submit', {
+            round,
+            tick,
+            categoryId: roundOffers[i].offers![0].id,
+            confidence: 0.92,
+          })
+        })
+      )) as Array<AckResult<{ matched: boolean; points: number }>>
+      for (const ack of solveAcks) {
+        assert.equal(ack.ok && ack.matched, true)
+      }
+      const r1End = await roundEndWaiter
+      assert.equal(r1End.roundSummary?.endedReason, 'all_solved')
+    } else if (round < 5) {
+      // Mix of tied tick 1 (0..7) and staggered tick 2 (8..23) -> early finish
+      const solveAcks = (await Promise.all(
+        sockets.map((s, i) => {
+          const tick = i < 8 ? 1 : 2
+          expectedScores[i] += classicPoints(tick, totalTicks)
+          return emitAck(s, 'guess:submit', {
+            round,
+            tick,
+            categoryId: roundOffers[i].offers![0].id,
+            confidence: 0.95,
+          })
+        })
+      )) as Array<AckResult<{ matched: boolean; points: number }>>
+      for (const ack of solveAcks) {
+        assert.equal(ack.ok && ack.matched, true)
+      }
+      const rEnd = await roundEndWaiter
+      assert.equal(rEnd.roundSummary?.endedReason, 'all_solved')
+    } else {
+      // Round 5: players 0..22 solve concurrently; player 23 misses (disconnects past 120ms grace)
+      sockets[23].close()
+      const solveAcks = (await Promise.all(
+        sockets.slice(0, 23).map((s, i) => {
+          const tick = i < 8 ? 1 : 2
+          expectedScores[i] += classicPoints(tick, totalTicks)
+          return emitAck(s, 'guess:submit', {
+            round,
+            tick,
+            categoryId: roundOffers[i].offers![0].id,
+            confidence: 0.95,
+          })
+        })
+      )) as Array<AckResult<{ matched: boolean; points: number }>>
+      for (const ack of solveAcks) {
+        assert.equal(ack.ok && ack.matched, true)
+      }
+
+      const r5End = await roundEndWaiter
+      const p24Summary = r5End.roundSummary?.players.find(p => p.playerId === sessions[23].playerId)!
+      assert.equal(p24Summary.solved, false)
+      assert.equal(p24Summary.roundPoints, 0)
+
+      const gameOver = await gameResultsWaiter!
+      assert.equal(gameOver.phase, 'GAME_RESULTS')
+      assert.equal(gameOver.leaderboard.length, 24)
+      // Verify exact scores and tie-preserving ranks across all 24 players
+      for (let i = 0; i < 24; i++) {
+        const entry = gameOver.leaderboard.find(e => e.id === sessions[i].playerId)!
+        assert.equal(entry.score, expectedScores[i])
+      }
+      // Players 0..7 tied at rank 1; players 8..11 tied at rank 9; players 12..22 tied at rank 13; player 23 at rank 24
+      assert.equal(gameOver.leaderboard[0].rank, 1)
+      assert.equal(gameOver.leaderboard[7].rank, 1)
+      assert.equal(gameOver.leaderboard[8].rank, 9)
+      assert.equal(gameOver.leaderboard[11].rank, 9)
+      assert.equal(gameOver.leaderboard[12].rank, 13)
+      assert.equal(gameOver.leaderboard[22].rank, 13)
+      assert.equal(gameOver.leaderboard[23].rank, 24)
+      assert.equal(gameOver.leaderboard[23].id, sessions[23].playerId)
+
+      // Reconnect player 23 before rematch so all 24 return to LOBBY cleanly
+      const p24Reconn = await connectClient()
+      const reconnAck = (await emitAck(p24Reconn, 'room:reconnect', {
+        code,
+        playerId: sessions[23].playerId,
+        reconnectToken: sessions[23].reconnectToken,
+      })) as AckResult<{ room: PublicRoomState }>
+      assert.equal(reconnAck.ok, true)
+
+      const rematchAck = (await emitAck(sockets[0], 'match:rematch')) as AckResult<{ room: PublicRoomState }>
+      assert.equal(rematchAck.ok, true)
+      if (rematchAck.ok) {
+        assert.equal(rematchAck.room.phase, 'LOBBY')
+        assert.equal(rematchAck.room.players.length, 24)
+        assert.ok(rematchAck.room.players.every(p => p.score === 0))
+      }
+    }
+  }
+
+  for (let i = 0; i < 24; i++) {
+    assert.equal(perPlayerSeen[i].size, 15)
+  }
+  assert.equal(globalSeen.size, 345)
+})
+
+test('Socket.IO concurrent multi-room load: 2 rooms x 16 players (32 simultaneous sockets) isolated end-to-end', { timeout: 15_000 }, async t => {
+  const server = createApp({
+    engine: {
+      rng: makeRng(1616),
+      disconnectGraceMs: 5_000,
+      emptyRoomTtlMs: 5_000,
+    },
+  })
+  const url = await server.listen({ port: 0, host: '127.0.0.1' })
+  const clients: TypedClient[] = []
+
+  const connectClient = async (): Promise<TypedClient> => {
+    const socket: TypedClient = io(url, {
+      forceNew: true,
+      transports: ['websocket'],
+      autoConnect: false,
+    })
+    clients.push(socket)
+    const cfgWait = waitForEvent(socket, 'config')
+    socket.connect()
+    await cfgWait
+    return socket
+  }
+
+  t.after(async () => {
+    clients.forEach(c => c.close())
+    await server.close()
+  })
+
+  const allSockets = await Promise.all(Array.from({ length: 32 }, () => connectClient()))
+  const roomASockets = allSockets.slice(0, 16)
+  const roomBSockets = allSockets.slice(16, 32)
+
+  const runRoom = async (sockets: TypedClient[], prefix: string): Promise<string> => {
+    const created = (await emitAck(sockets[0], 'room:create', {
+      name: `${prefix}1`,
+      settings: {
+        roundCount: 1,
+        roundDurationSec: 15,
+        wordSelectionMs: 5_000,
+        countdownMs: 30,
+        roundResultsMs: 30,
+      },
+    })) as AckResult<{ room: PublicRoomState; playerId: string; reconnectToken: string }>
+    assert.equal(created.ok, true)
+    if (!created.ok) throw new Error('create failed')
+    const code = created.room.code
+
+    const seenRoomCodes = new Set<string>()
+    sockets.forEach(s => {
+      s.on('room:state', st => seenRoomCodes.add(st.code))
+    })
+
+    const joins = (await Promise.all(
+      sockets.slice(1).map((s, idx) => emitAck(s, 'room:join', { code, name: `${prefix}${idx + 2}` }))
+    )) as Array<AckResult<{ room: PublicRoomState }>>
+    for (const j of joins) assert.equal(j.ok, true)
+
+    await Promise.all(sockets.map(s => emitAck(s, 'player:setModelReady', { modelReady: true })))
+
+    const offerWaiters = sockets.map(s =>
+      waitForEvent(s, 'player:private', p => p.round === 1 && Array.isArray(p.offers))
+    )
+    const started = (await emitAck(sockets[0], 'match:start')) as AckResult<{ room: PublicRoomState }>
+    assert.equal(started.ok, true)
+    const offersList = await Promise.all(offerWaiters)
+
+    const offerIds = new Set<number>()
+    for (const priv of offersList) {
+      assert.equal(priv.roomCode, code)
+      for (const o of priv.offers!) offerIds.add(o.id)
+    }
+    assert.equal(offerIds.size, 48)
+
+    const drawingWaiters = sockets.map(s => waitForEvent(s, 'room:state', r => r.phase === 'DRAWING'))
+    await Promise.all(
+      sockets.map((s, i) => emitAck(s, 'word:select', { round: 1, categoryId: offersList[i].offers![0].id }))
+    )
+    await Promise.all(drawingWaiters)
+
+    const resultsWaiter = waitForEvent(sockets[0], 'room:state', r => r.phase === 'GAME_RESULTS')
+    const solveAcks = (await Promise.all(
+      sockets.map((s, i) =>
+        emitAck(s, 'guess:submit', {
+          round: 1,
+          tick: 1,
+          categoryId: offersList[i].offers![0].id,
+          confidence: 0.95,
+        })
+      )
+    )) as Array<AckResult<{ matched: boolean }>>
+    for (const ack of solveAcks) assert.equal(ack.ok && ack.matched, true)
+
+    const finalState = await resultsWaiter
+    assert.equal(finalState.leaderboard.length, 16)
+    assert.deepEqual([...seenRoomCodes], [code])
+    return code
+  }
+
+  const [codeA, codeB] = await Promise.all([runRoom(roomASockets, 'A'), runRoom(roomBSockets, 'B')])
+  assert.notEqual(codeA, codeB)
 })

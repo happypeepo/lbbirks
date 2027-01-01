@@ -1,5 +1,5 @@
 import Fastify from 'fastify'
-import { Server } from 'socket.io'
+import { Server, type Socket } from 'socket.io'
 import { categories, tickMs } from '../../../packages/shared/game.ts'
 import {
   validateClockSync,
@@ -13,6 +13,7 @@ import {
   validateWordSelect,
   type AckResult,
   type ClientToServerEvents,
+  type RoomSessionAck,
   type ServerToClientEvents,
 } from '../../../packages/shared/protocol.ts'
 import { MultiplayerEngine, type EngineOptions } from './engine.ts'
@@ -21,6 +22,10 @@ export type AppOptions = {
   engine?: Omit<EngineOptions, 'hooks'>
   corsOrigin?: string | string[] | boolean
 }
+
+const MAX_HTTP_BUFFER_BYTES = 16 * 1024
+const PING_INTERVAL_MS = 15_000
+const PING_TIMEOUT_MS = 20_000
 
 function parseCorsOrigin(raw: string | undefined): string | string[] | undefined {
   if (!raw) return undefined
@@ -44,6 +49,10 @@ export function createApp(options: AppOptions = {}) {
   const corsOrigin = options.corsOrigin ?? parseCorsOrigin(process.env.CORS_ORIGIN)
   const io = new Server<ClientToServerEvents, ServerToClientEvents>(app.server, {
     serveClient: false,
+    // Keep wire payloads tiny (no image/canvas blobs ever) and mobile NAT/handoff friendly.
+    maxHttpBufferSize: MAX_HTTP_BUFFER_BYTES,
+    pingInterval: PING_INTERVAL_MS,
+    pingTimeout: PING_TIMEOUT_MS,
     ...(corsOrigin !== undefined ? { cors: { origin: corsOrigin } } : {}),
   })
   const config = { categories: categories.length, tickMs }
@@ -70,6 +79,25 @@ export function createApp(options: AppOptions = {}) {
     },
   })
 
+  async function attachSocketToRoom(
+    socket: Socket<ClientToServerEvents, ServerToClientEvents>,
+    res: AckResult<RoomSessionAck>
+  ): Promise<AckResult<RoomSessionAck>> {
+    if (!res.ok || socket.rooms.has(res.room.code)) return res
+    await socket.join(res.room.code)
+    if (engine.getSocketRoomCode(socket.id) === res.room.code) {
+      const latest = engine.getRoomState(res.room.code)
+      if (latest) {
+        socket.emit('room:state', latest)
+        // Return the post-join snapshot so concurrent joins cannot revert client state via a stale ack.
+        return { ...res, room: latest }
+      }
+    } else {
+      await socket.leave(res.room.code)
+    }
+    return res
+  }
+
   app.get('/health', async () => ({ ok: true, ...config }))
 
   io.on('connection', socket => {
@@ -82,16 +110,7 @@ export function createApp(options: AppOptions = {}) {
         return
       }
       const res = engine.createRoom(socket.id, parsed.value.name, parsed.value.settings)
-      if (res.ok && !socket.rooms.has(res.room.code)) {
-        await socket.join(res.room.code)
-        if (engine.getSocketRoomCode(socket.id) === res.room.code) {
-          const latest = engine.getRoomState(res.room.code)
-          if (latest) socket.emit('room:state', latest)
-        } else {
-          await socket.leave(res.room.code)
-        }
-      }
-      reply(ack, res)
+      reply(ack, await attachSocketToRoom(socket, res))
     })
 
     socket.on('room:join', async (raw, ack) => {
@@ -101,16 +120,7 @@ export function createApp(options: AppOptions = {}) {
         return
       }
       const res = engine.joinRoom(socket.id, parsed.value.code, parsed.value.name)
-      if (res.ok && !socket.rooms.has(res.room.code)) {
-        await socket.join(res.room.code)
-        if (engine.getSocketRoomCode(socket.id) === res.room.code) {
-          const latest = engine.getRoomState(res.room.code)
-          if (latest) socket.emit('room:state', latest)
-        } else {
-          await socket.leave(res.room.code)
-        }
-      }
-      reply(ack, res)
+      reply(ack, await attachSocketToRoom(socket, res))
     })
 
     socket.on('room:reconnect', async (raw, ack) => {
@@ -125,16 +135,7 @@ export function createApp(options: AppOptions = {}) {
         parsed.value.playerId,
         parsed.value.reconnectToken
       )
-      if (res.ok && !socket.rooms.has(res.room.code)) {
-        await socket.join(res.room.code)
-        if (engine.getSocketRoomCode(socket.id) === res.room.code) {
-          const latest = engine.getRoomState(res.room.code)
-          if (latest) socket.emit('room:state', latest)
-        } else {
-          await socket.leave(res.room.code)
-        }
-      }
-      reply(ack, res)
+      reply(ack, await attachSocketToRoom(socket, res))
     })
 
     socket.on('room:leave', ack => {

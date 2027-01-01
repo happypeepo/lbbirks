@@ -12,7 +12,7 @@ export const GAME_PHASES = [
 export type GamePhase = (typeof GAME_PHASES)[number]
 
 export const MIN_PLAYERS = 2
-export const MAX_PLAYERS = 8
+export const MAX_PLAYERS = 32
 
 export type MatchSettings = {
   roundDurationSec: number

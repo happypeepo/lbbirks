@@ -119,6 +119,7 @@ test('two-player Classic match lifecycle, word privacy, live local inference, ro
     await pageB.getByLabel('Room code').fill(roomCode)
     await pageB.getByRole('button', { name: 'Join room' }).click()
     await expect(pageB.getByTestId('room-code')).toHaveText(roomCode)
+    await expect(pageA.getByTestId('lobby-summary')).toContainText('Players (2 / 32)')
 
     // Wait until both players report modelReady and Start match becomes enabled
     const startButton = pageA.getByRole('button', { name: 'Start match' })
@@ -151,6 +152,7 @@ test('two-player Classic match lifecycle, word privacy, live local inference, ro
       expect(pageB.getByTestId('secret-target')).toContainText(offersB[0], { timeout: 10_000 }),
     ])
 
+    await expect(pageA.getByTestId('drawing-solved-summary')).toContainText('Solved: 0 / 2')
     await assertNoHorizontalOverflow(pageA)
     await assertNoHorizontalOverflow(pageB)
 

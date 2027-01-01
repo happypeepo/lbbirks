@@ -62,6 +62,7 @@ type InternalPlayer = {
   ready: boolean
   modelReady: boolean
   offers: Offers | null
+  offeredCategoryIds: Set<number>
   selectedWord: Choice | null
   wordSelected: boolean
   solved: boolean
@@ -80,6 +81,7 @@ type InternalRoom = {
   phaseEndsAt: number | null
   roundStartAt: number | null
   players: InternalPlayer[]
+  playersById: Map<string, InternalPlayer>
   usedCategoryIds: Set<number>
   roundSummary: RoundSummary | null
   phaseTimer: TimerHandle | null
@@ -170,6 +172,7 @@ export class MultiplayerEngine {
       phaseEndsAt: null,
       roundStartAt: null,
       players: [player],
+      playersById: new Map([[player.id, player]]),
       usedCategoryIds: new Set(),
       roundSummary: null,
       phaseTimer: null,
@@ -208,10 +211,10 @@ export class MultiplayerEngine {
 
     this.clearEmptyTimer(room)
     const player = this.createPlayer(socketId, name)
-    room.players.push(player)
+    this.addPlayer(room, player)
     this.socketBindings.set(socketId, { roomCode: code, playerId: player.id })
 
-    const host = room.players.find(p => p.id === room.hostId)
+    const host = room.playersById.get(room.hostId)
     if (!host || !host.connected) {
       room.hostId = player.id
     }
@@ -237,7 +240,7 @@ export class MultiplayerEngine {
     const room = this.rooms.get(code)
     if (!room) return err('ROOM_NOT_FOUND', `Room ${code} does not exist`)
 
-    const player = room.players.find(p => p.id === playerId)
+    const player = room.playersById.get(playerId)
     if (!player || player.left || player.reconnectToken !== reconnectToken) {
       return err('INVALID_RECONNECT', 'Invalid player ID or reconnect token')
     }
@@ -262,7 +265,7 @@ export class MultiplayerEngine {
     player.graceExpired = false
     this.socketBindings.set(socketId, { roomCode: room.code, playerId: player.id })
 
-    const host = room.players.find(p => p.id === room.hostId)
+    const host = room.playersById.get(room.hostId)
     if (!host || !host.connected) {
       room.hostId = player.id
     }
@@ -290,7 +293,7 @@ export class MultiplayerEngine {
     this.hooks.onSocketDetached?.(socketId, room.code)
 
     if (room.phase === 'LOBBY' || room.phase === 'GAME_RESULTS') {
-      room.players = room.players.filter(p => p.id !== player.id)
+      this.removePlayer(room, player.id)
     } else {
       player.connected = false
       player.left = true
@@ -318,7 +321,7 @@ export class MultiplayerEngine {
       player.disconnectTimer = null
       if (player.connected || !this.rooms.has(room.code)) return
       if (room.phase === 'LOBBY') {
-        room.players = room.players.filter(p => p.id !== player.id)
+        this.removePlayer(room, player.id)
         if (room.players.length === 0) {
           this.destroyRoom(room, 'empty')
           return
@@ -360,10 +363,11 @@ export class MultiplayerEngine {
     const { room, player } = resolved
 
     if (room.phase !== 'LOBBY') return err('INVALID_PHASE', 'Ready state can only be changed in the lobby')
+    const changed = player.ready !== ready
     player.ready = ready
 
     const publicRoom = this.toPublicRoom(room)
-    this.hooks.onRoomState?.(publicRoom)
+    if (changed) this.hooks.onRoomState?.(publicRoom)
     return { ok: true, room: publicRoom }
   }
 
@@ -372,10 +376,11 @@ export class MultiplayerEngine {
     if (!resolved) return err('NOT_IN_ROOM', 'Not currently in a room')
     const { room, player } = resolved
 
+    const changed = player.modelReady !== modelReady
     player.modelReady = modelReady
 
     const publicRoom = this.toPublicRoom(room)
-    this.hooks.onRoomState?.(publicRoom)
+    if (changed) this.hooks.onRoomState?.(publicRoom)
     return { ok: true, room: publicRoom }
   }
 
@@ -405,12 +410,13 @@ export class MultiplayerEngine {
     for (const p of room.players) {
       if (!p.connected) this.clearDisconnectTimer(p)
     }
-    room.players = connected
+    this.retainPlayers(room, connected)
     room.usedCategoryIds.clear()
     room.round = 0
     room.roundSummary = null
     for (const p of room.players) {
       p.score = 0
+      p.offeredCategoryIds.clear()
     }
 
     this.startNextRound(room)
@@ -547,7 +553,7 @@ export class MultiplayerEngine {
     for (const p of room.players) {
       if (!p.connected) this.clearDisconnectTimer(p)
     }
-    room.players = room.players.filter(p => p.connected)
+    this.retainPlayers(room, room.players.filter(p => p.connected))
     room.phase = 'LOBBY'
     room.round = 0
     room.phaseEndsAt = null
@@ -561,6 +567,7 @@ export class MultiplayerEngine {
       p.graceExpired = false
       p.ready = true
       p.offers = null
+      p.offeredCategoryIds.clear()
       p.selectedWord = null
       p.wordSelected = false
       p.solved = false
@@ -595,15 +602,15 @@ export class MultiplayerEngine {
     room.roundSummary = null
     room.phaseEndsAt = this.clock.now() + room.settings.wordSelectionMs
 
-    const roundAllocated = new Set<number>()
+    const roundOfferedIds = new Set<number>()
     for (const player of room.players) {
-      player.offers = this.drawOffers(room, roundAllocated)
       player.selectedWord = null
       player.wordSelected = false
       player.solved = false
       player.solvedTick = null
       player.roundPoints = 0
       player.lastAcceptedTick = 0
+      player.offers = player.left ? null : this.drawOffers(room, player, roundOfferedIds)
     }
 
     this.hooks.onRoomState?.(this.toPublicRoom(room))
@@ -773,56 +780,112 @@ export class MultiplayerEngine {
   }
 
   private ensureConnectedHost(room: InternalRoom): void {
-    const host = room.players.find(p => p.id === room.hostId)
+    const host = room.playersById.get(room.hostId)
     if (host && host.connected) return
     const replacement = room.players.find(p => p.connected) ?? room.players[0]
     if (replacement) room.hostId = replacement.id
   }
 
-  private activePlayers(room: InternalRoom): InternalPlayer[] {
-    return room.players.filter(p => !p.left && (p.connected || !p.graceExpired))
+  private isActivePlayer(player: InternalPlayer): boolean {
+    return !player.left && (player.connected || !player.graceExpired)
   }
 
   private allActiveSelected(room: InternalRoom): boolean {
-    const active = this.activePlayers(room)
-    return active.length > 0 && active.every(p => p.wordSelected)
+    let hasActive = false
+    for (const p of room.players) {
+      if (!this.isActivePlayer(p)) continue
+      hasActive = true
+      if (!p.wordSelected) return false
+    }
+    return hasActive
   }
 
   private allActiveSolved(room: InternalRoom): boolean {
-    const active = this.activePlayers(room)
-    return active.length > 0 && active.every(p => p.solved)
+    let hasActive = false
+    for (const p of room.players) {
+      if (!this.isActivePlayer(p)) continue
+      hasActive = true
+      if (!p.solved) return false
+    }
+    return hasActive
   }
 
-  private drawOffers(room: InternalRoom, roundAllocated: Set<number>): Offers {
-    let available: number[] = []
-    for (let id = 0; id < categories.length; id++) {
-      if (!room.usedCategoryIds.has(id)) available.push(id)
+  private sampleFromPool(pool: number[], count: number, out: number[]): number {
+    const take = Math.min(count, pool.length)
+    for (let i = 0; i < take; i++) {
+      const swapIndex = i + Math.floor(this.rng() * (pool.length - i))
+      const chosen = pool[swapIndex]
+      pool[swapIndex] = pool[i]
+      pool[i] = chosen
+      out.push(chosen)
     }
+    return take
+  }
 
-    if (available.length < 3) {
-      room.usedCategoryIds = new Set(roundAllocated)
-      available = []
-      for (let id = 0; id < categories.length; id++) {
-        if (!room.usedCategoryIds.has(id)) available.push(id)
-      }
-      if (available.length < 3) {
-        room.usedCategoryIds.clear()
-        available = Array.from({ length: categories.length }, (_, id) => id)
-      }
+  private drawOffers(room: InternalRoom, player: InternalPlayer, roundOfferedIds: Set<number>): Offers {
+    const tier1: number[] = [] // round-disjoint + player-unseen + globally unused
+    const tier2: number[] = [] // round-disjoint + player-unseen + globally seen earlier
+    let anyGlobalUnused = 0
+
+    for (let id = 0; id < categories.length; id++) {
+      if (roundOfferedIds.has(id)) continue
+      const globalUsed = room.usedCategoryIds.has(id)
+      if (!globalUsed) anyGlobalUnused++
+      if (player.offeredCategoryIds.has(id)) continue
+      if (!globalUsed) tier1.push(id)
+      else tier2.push(id)
     }
 
     const picked: number[] = []
-    for (let i = 0; i < 3; i++) {
-      const swapIndex = i + Math.floor(this.rng() * (available.length - i))
-      const chosen = available[swapIndex]
-      available[swapIndex] = available[i]
-      available[i] = chosen
-      picked.push(chosen)
-      room.usedCategoryIds.add(chosen)
-      roundAllocated.add(chosen)
+    const take1 = this.sampleFromPool(tier1, 3, picked)
+
+    if (picked.length < 3) {
+      // Smoothly cycle the global pool once exhausted while keeping round-disjoint + player-fresh offers.
+      if (anyGlobalUnused <= take1) {
+        room.usedCategoryIds = new Set(roundOfferedIds)
+      }
+      this.sampleFromPool(tier2, 3 - picked.length, picked)
+    }
+
+    if (picked.length < 3) {
+      // Only clear a player's personal history if fewer than 3 eligible words remain across all 345 categories.
+      player.offeredCategoryIds.clear()
+      const freshGlobal: number[] = []
+      const seenGlobal: number[] = []
+      for (let id = 0; id < categories.length; id++) {
+        if (roundOfferedIds.has(id) || picked.includes(id)) continue
+        if (!room.usedCategoryIds.has(id)) freshGlobal.push(id)
+        else seenGlobal.push(id)
+      }
+      this.sampleFromPool(freshGlobal, 3 - picked.length, picked)
+      if (picked.length < 3) {
+        this.sampleFromPool(seenGlobal, 3 - picked.length, picked)
+      }
+    }
+
+    for (const id of picked) {
+      roundOfferedIds.add(id)
+      player.offeredCategoryIds.add(id)
+      room.usedCategoryIds.add(id)
     }
 
     return offers([picked[0], picked[1], picked[2]])
+  }
+
+  private addPlayer(room: InternalRoom, player: InternalPlayer): void {
+    room.players.push(player)
+    room.playersById.set(player.id, player)
+  }
+
+  private removePlayer(room: InternalRoom, playerId: string): void {
+    room.playersById.delete(playerId)
+    room.players = room.players.filter(p => p.id !== playerId)
+  }
+
+  private retainPlayers(room: InternalRoom, kept: InternalPlayer[]): void {
+    room.players = kept
+    room.playersById.clear()
+    for (const p of kept) room.playersById.set(p.id, p)
   }
 
   private createPlayer(socketId: string, name: string): InternalPlayer {
@@ -838,6 +901,7 @@ export class MultiplayerEngine {
       ready: true,
       modelReady: false,
       offers: null,
+      offeredCategoryIds: new Set(),
       selectedWord: null,
       wordSelected: false,
       solved: false,
@@ -856,7 +920,7 @@ export class MultiplayerEngine {
       this.socketBindings.delete(socketId)
       return null
     }
-    const player = room.players.find(p => p.id === binding.playerId)
+    const player = room.playersById.get(binding.playerId)
     if (!player) {
       this.socketBindings.delete(socketId)
       return null

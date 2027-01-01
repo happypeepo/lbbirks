@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import type { Drawing } from '../../../../packages/shared/game.ts'
-import { MIN_PLAYERS } from '../../../../packages/shared/state.ts'
+import { MAX_PLAYERS, MIN_PLAYERS } from '../../../../packages/shared/state.ts'
 import { Surface } from '../canvas/Surface.tsx'
 import {
   RoomProvider,
@@ -33,6 +33,7 @@ function ClassicMatchInner() {
   const [localError, setLocalError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [playersExpanded, setPlayersExpanded] = useState<boolean | null>(null)
 
   const displayError = localError ?? roomApi.lastError?.message ?? null
 
@@ -82,8 +83,13 @@ function ClassicMatchInner() {
   }
 
   const connectedPlayers = roomApi.players.filter(p => p.connected)
-  const allModelsReady = connectedPlayers.length > 0 && connectedPlayers.every(p => p.modelReady)
-  const allReady = connectedPlayers.length > 0 && connectedPlayers.every(p => p.ready)
+  const modelReadyCount = connectedPlayers.filter(p => p.modelReady).length
+  const readyCount = connectedPlayers.filter(p => p.ready).length
+  const pickedCount = connectedPlayers.filter(p => p.wordSelected).length
+  const solvedCount = roomApi.players.filter(p => p.solved).length
+  const showDrawingPlayers = playersExpanded ?? roomApi.players.length <= 8
+  const allModelsReady = connectedPlayers.length > 0 && modelReadyCount === connectedPlayers.length
+  const allReady = connectedPlayers.length > 0 && readyCount === connectedPlayers.length
   const canStart =
     roomApi.isHost &&
     connectedPlayers.length >= MIN_PLAYERS &&
@@ -249,25 +255,40 @@ function ClassicMatchInner() {
             </button>
           </div>
 
-          <p>
-            {roomApi.players.length} / 8 players · {roomApi.room.settings.roundCount} rounds ·{' '}
-            {roomApi.room.settings.roundDurationSec}s per round
-          </p>
+          <div className="cm-summary-bar" data-testid="lobby-summary">
+            <strong>
+              Players ({roomApi.players.length} / {MAX_PLAYERS})
+            </strong>
+            <span className="cm-badges">
+              <span className={allModelsReady ? 'cm-pill cm-pill--ok' : 'cm-pill cm-pill--warn'}>
+                Models {modelReadyCount}/{connectedPlayers.length}
+              </span>
+              <span className={allReady ? 'cm-pill cm-pill--ok' : 'cm-pill'}>
+                Ready {readyCount}/{connectedPlayers.length}
+              </span>
+              <span className="cm-pill">
+                {roomApi.room.settings.roundCount}r · {roomApi.room.settings.roundDurationSec}s
+              </span>
+            </span>
+          </div>
 
-          <ul className="cm-list" data-testid="lobby-players">
+          <ul className="cm-roster-grid" data-testid="lobby-players">
             {roomApi.players.map(p => (
-              <li className="cm-list-item" key={p.id}>
-                <span>
+              <li
+                className={`cm-roster-card${p.id === roomApi.playerId ? ' cm-row-you' : ''}`}
+                key={p.id}
+              >
+                <span className="cm-player-name" title={p.name}>
                   <strong>{p.name}</strong>
                   {p.id === roomApi.hostId ? ' (Host)' : ''}
                   {p.id === roomApi.playerId ? ' (You)' : ''}
                 </span>
                 <span className="cm-badges">
                   <span className={p.modelReady ? 'cm-pill cm-pill--ok' : 'cm-pill cm-pill--warn'}>
-                    {p.modelReady ? 'Model ready' : 'Loading model'}
+                    {p.modelReady ? 'Model' : 'Loading'}
                   </span>
                   <span className={p.ready ? 'cm-pill cm-pill--ok' : 'cm-pill'}>
-                    {p.ready ? 'Ready' : 'Not ready'}
+                    {p.ready ? 'Ready' : 'Waiting'}
                   </span>
                 </span>
               </li>
@@ -338,10 +359,22 @@ function ClassicMatchInner() {
             </div>
           )}
 
-          <ul className="cm-list">
+          <div className="cm-summary-bar">
+            <strong>
+              Picked: {pickedCount} / {connectedPlayers.length}
+            </strong>
+          </div>
+
+          <ul className="cm-roster-grid">
             {roomApi.players.map(p => (
-              <li className="cm-list-item" key={p.id}>
-                <span>{p.name}</span>
+              <li
+                className={`cm-roster-card${p.id === roomApi.playerId ? ' cm-row-you' : ''}`}
+                key={p.id}
+              >
+                <span className="cm-player-name" title={p.name}>
+                  {p.name}
+                  {p.id === roomApi.playerId ? ' (You)' : ''}
+                </span>
                 <span className={p.wordSelected ? 'cm-pill cm-pill--ok' : 'cm-pill'}>
                   {p.wordSelected ? 'Picked' : 'Choosing…'}
                 </span>
@@ -449,18 +482,42 @@ function ClassicMatchInner() {
                 </ul>
               </div>
 
-              <div>
-                <strong>Players</strong>
-                <ul className="cm-list">
-                  {roomApi.players.map(p => (
-                    <li className="cm-list-item" key={p.id}>
-                      <span>{p.name}</span>
-                      <span className={p.solved ? 'cm-pill cm-pill--ok' : 'cm-pill'}>
-                        {p.solved ? `Solved (+${p.roundPoints})` : 'Drawing'}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
+              <div className="cm-players-drawer">
+                <button
+                  type="button"
+                  className="cm-players-toggle"
+                  aria-expanded={showDrawingPlayers}
+                  data-testid="drawing-solved-summary"
+                  onClick={() => setPlayersExpanded(!showDrawingPlayers)}
+                >
+                  <strong>
+                    Solved: {solvedCount} / {roomApi.players.length}
+                  </strong>
+                  <span className="cm-pill">
+                    {showDrawingPlayers ? 'Hide' : `Show ${roomApi.players.length}`}
+                  </span>
+                </button>
+                {showDrawingPlayers && (
+                  <ul className="cm-chip-grid" data-testid="drawing-players">
+                    {roomApi.players.map(p => (
+                      <li
+                        className={`cm-player-chip${p.solved ? ' cm-player-chip--solved' : ''}${
+                          p.id === roomApi.playerId ? ' cm-row-you' : ''
+                        }`}
+                        key={p.id}
+                        title={p.name}
+                      >
+                        <span className="cm-player-name">
+                          {p.name}
+                          {p.id === roomApi.playerId ? ' (You)' : ''}
+                        </span>
+                        <span className={p.solved ? 'cm-pill cm-pill--ok' : 'cm-pill'}>
+                          {p.solved ? `+${p.roundPoints}` : '…'}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
             </aside>
           </div>
@@ -469,34 +526,54 @@ function ClassicMatchInner() {
 
       {roomApi.room && game.phase === 'ROUND_RESULTS' && board.roundSummary && (
         <section className="cm-card" aria-label="Round results" data-testid="round-results">
-          <h1>Round {board.roundSummary.round} Results</h1>
+          <div className="cm-summary-bar">
+            <h1>Round {board.roundSummary.round} Results</h1>
+            <span className="cm-pill cm-pill--ok">
+              Solved: {board.roundSummary.players.filter(p => p.solved).length} /{' '}
+              {board.roundSummary.players.length}
+            </span>
+          </div>
           <p>
             {board.roundSummary.endedReason === 'all_solved'
               ? 'Everyone solved their drawing!'
               : 'Time expired!'}{' '}
             · Continuing in {timer.phaseRemainingSec}s
           </p>
-          <ul className="cm-list">
-            {board.roundSummary.players.map(entry => (
-              <li className="cm-list-item" key={entry.playerId}>
-                <span>
-                  <strong>{entry.name}</strong> — word: {entry.target?.label ?? '—'}
-                </span>
-                <span className="cm-badges">
-                  <span className={entry.solved ? 'cm-pill cm-pill--ok' : 'cm-pill'}>
-                    {entry.solved ? `Tick ${entry.solvedTick} (+${entry.roundPoints})` : 'Missed (+0)'}
+          <ul className="cm-list cm-scroll-list">
+            {board.roundSummary.players.map(entry => {
+              const isYou = entry.playerId === roomApi.playerId
+              return (
+                <li
+                  className={`cm-list-item${isYou ? ' cm-row-you' : ''}`}
+                  key={entry.playerId}
+                >
+                  <span className="cm-player-name">
+                    <strong>{entry.name}</strong>
+                    {isYou ? ' (You)' : ''} — {entry.target?.label ?? '—'}
                   </span>
-                  <span className="cm-pill">Total: {entry.totalScore}</span>
-                </span>
-              </li>
-            ))}
+                  <span className="cm-badges">
+                    <span className={entry.solved ? 'cm-pill cm-pill--ok' : 'cm-pill'}>
+                      {entry.solved ? `Tick ${entry.solvedTick} (+${entry.roundPoints})` : 'Missed (+0)'}
+                    </span>
+                    <span className="cm-pill">Total: {entry.totalScore}</span>
+                  </span>
+                </li>
+              )
+            })}
           </ul>
         </section>
       )}
 
       {roomApi.room && game.phase === 'GAME_RESULTS' && (
         <section className="cm-card" aria-label="Final results" data-testid="game-results">
-          <h1>Final Leaderboard</h1>
+          <div className="cm-summary-bar">
+            <h1>Final Leaderboard</h1>
+            {board.myEntry && (
+              <span className="cm-pill cm-pill--ok" data-testid="my-final-rank">
+                You: #{board.myEntry.rank} / {board.leaderboard.length} ({board.myEntry.score} pts)
+              </span>
+            )}
+          </div>
           {board.winners.length > 0 && (
             <div className="cm-notice">
               Winner{board.winners.length > 1 ? 's' : ''}:{' '}
@@ -504,16 +581,22 @@ function ClassicMatchInner() {
             </div>
           )}
 
-          <ul className="cm-list" data-testid="leaderboard-list">
-            {board.leaderboard.map(entry => (
-              <li className="cm-list-item" key={entry.id}>
-                <span>
-                  <strong>#{entry.rank}</strong> {entry.name}
-                  {entry.id === roomApi.playerId ? ' (You)' : ''}
-                </span>
-                <strong>{entry.score} pts</strong>
-              </li>
-            ))}
+          <ul className="cm-list cm-scroll-list" data-testid="leaderboard-list">
+            {board.leaderboard.map(entry => {
+              const isYou = entry.id === roomApi.playerId
+              return (
+                <li
+                  className={`cm-list-item${isYou ? ' cm-row-you' : ''}`}
+                  key={entry.id}
+                >
+                  <span className="cm-player-name">
+                    <strong>#{entry.rank}</strong> {entry.name}
+                    {isYou ? ' (You)' : ''}
+                  </span>
+                  <strong>{entry.score} pts</strong>
+                </li>
+              )
+            })}
           </ul>
 
           <div className="cm-row">
