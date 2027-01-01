@@ -543,6 +543,12 @@ export function useDrawingInference({
         if (!latestRoom || latestRoom.phase !== 'DRAWING' || latestRoom.round !== activeRound) return
         const me = latestRoom.players.find(p => p.id === store.getSnapshot().playerId)
         if (!me || me.eliminated || (latestRoom.settings.mode !== 'time_attack' && me.solved)) return
+        // Nobody else sees wrong guesses, and the server would reload and save the whole room for each one.
+        const mine = store.getSnapshot().privateState
+        if (mine?.round === activeRound && mine.selectedWord && mine.selectedWord.id !== guess.id) {
+          driver.allowResubmit()
+          return
+        }
         // A solve clears the board in Time Attack, so keep what the AI saw until the server agrees.
         const strokes = shareStrokes(drawingRef.current?.strokes() ?? [])
         void store

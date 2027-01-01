@@ -4,38 +4,43 @@ import { typeName } from './typeName.ts'
 
 const SHOTS = process.env.LIVE_GAME_SHOTS
 
+/** The word IDs each page sent to the server as its AI's guess. */
+const guessesSent = new WeakMap<Page, number[]>()
+
 /**
- * With `aiAgrees`, whatever the AI names counts as the player's word: real sketches of random words
- * are not repeatable. Only the word IDs on the wire change; the server and the page run as they are.
+ * With `shapes`, the page is dealt these easy words in turn: real sketches of random words are not
+ * repeatable. Only the word IDs on the wire change; the server and the page run as they are.
  */
-async function openPlayer(browser: Browser, info: TestInfo, path: string, aiAgrees = false): Promise<Page> {
+async function openPlayer(browser: Browser, info: TestInfo, path: string, shapes: string[] = []): Promise<Page> {
   const { baseURL, viewport, hasTouch, isMobile, deviceScaleFactor, userAgent } = info.project.use
   const context = await browser.newContext({ baseURL, viewport, hasTouch, isMobile, deviceScaleFactor, userAgent })
   const page = await context.newPage()
-  if (aiAgrees) {
-    let word = -1
-    let solved = -1
+  const sent: number[] = []
+  guessesSent.set(page, sent)
+  page.on('websocket', ws => ws.on('framesent', ({ payload }) => {
+    const id = /"guess:submit".*"categoryId":(\d+)/.exec(String(payload))?.[1]
+    if (id) sent.push(Number(id))
+  }))
+  if (shapes.length) {
+    const dealt: string[] = []
+    const shapeIds = shapes.map(shape => String(categories.indexOf(shape)))
     await page.routeWebSocket(/socket-io/, ws => {
       const server = ws.connectToServer()
-      server.onMessage(message => {
-        const dealt = /"player:private".*"selectedWord":\{"id":(\d+)/.exec(String(message))
-        if (dealt) word = Number(dealt[1])
-        ws.send(message)
-      })
-      ws.onMessage(message => {
-        const text = String(message)
-        if (text.includes('"guess:submit"')) solved = word
-        const ours = /"(guess|drawing):submit"/.test(text)
-        server.send(ours ? text.replace(/"categoryId":\d+/, `"categoryId":${solved}`) : message)
-      })
+      server.onMessage(message => ws.send(String(message).replace(/("(?:selectedWord|nextWord)":\{"id":)(\d+)/g, (_, key, id) => {
+        if (!dealt.includes(id)) dealt.push(id)
+        return key + (shapeIds[dealt.indexOf(id)] ?? id)
+      })))
+      ws.onMessage(message => server.send(/"(guess|drawing):submit"/.test(String(message))
+        ? String(message).replace(/"categoryId":(\d+)/, (_, id) => `"categoryId":${dealt[shapeIds.indexOf(id)] ?? id}`)
+        : message))
     })
   }
   await page.goto(path)
   return page
 }
 
-async function startMatch(browser: Browser, info: TestInfo, mode: string, aiAgrees = false) {
-  const host = await openPlayer(browser, info, '/play/', aiAgrees)
+async function startMatch(browser: Browser, info: TestInfo, mode: string, shapes?: string[]) {
+  const host = await openPlayer(browser, info, '/play/', shapes)
   await enterName(host, 'Ari', 'Create room')
   const code = (await host.getByTestId('room-code').textContent())!
   const guest = await openPlayer(browser, info, `/play/?room=${code}`)
@@ -89,6 +94,10 @@ test('both players see each other’s drawing after the round, even after a refr
   await draw(guest, [[0.3, 0.2], [0.3, 0.8]])
   await expect(host.getByRole('list', { name: 'Drawings' })).toHaveCount(0)
 
+  // The AI is sure of something, and only the player's own word may reach the server.
+  await expect(host.getByTestId('ai-chat-entry').filter({ hasText: 'Is it' }).first()).toBeVisible({ timeout: 12_000 })
+  expect(guessesSent.get(host)!.filter(id => categories[id] !== words[0])).toEqual([])
+
   const spots: [number, number][] = [[0.6, 0.25], [0.3, 0.6], [0.6, 0.6]]
   const expectBoth = async (page: Page) => {
     const frames = page.getByRole('list', { name: 'Drawings' }).getByRole('listitem')
@@ -128,18 +137,18 @@ test('both players see each other’s drawing after the round, even after a refr
 
 test('Time Attack shows the solved drawings as they were before the word changed', async ({ browser }, info) => {
   test.setTimeout(90_000)
-  const { host, guest } = await startMatch(browser, info, 'time_attack', true)
+  const { host, guest } = await startMatch(browser, info, 'time_attack', ['circle', 'square'])
   const target = host.getByTestId('target')
   await expect(target).toBeVisible({ timeout: 10_000 })
   const solved: string[] = []
-  for (const middle of [0.35, 0.65]) {
+  const circle = Array.from({ length: 25 }, (_, i): [number, number] => [
+    0.35 + Math.cos((i / 12) * Math.PI) * 0.3,
+    0.5 + Math.sin((i / 12) * Math.PI) * 0.3,
+  ])
+  for (const shape of [circle, [[0.35, 0.2], [0.95, 0.2], [0.95, 0.8], [0.35, 0.8], [0.35, 0.2]] as [number, number][]]) {
     const word = (await target.textContent())!.replace('Draw ', '')
     expect(categories).toContain(word)
-    const ring = Array.from({ length: 25 }, (_, i): [number, number] => [
-      middle + Math.cos((i / 12) * Math.PI) * 0.3,
-      0.5 + Math.sin((i / 12) * Math.PI) * 0.3,
-    ])
-    await draw(host, ring)
+    await draw(host, shape)
     await expect(target).not.toHaveText(`Draw ${word}`, { timeout: 12_000 })
     solved.push(word)
   }
