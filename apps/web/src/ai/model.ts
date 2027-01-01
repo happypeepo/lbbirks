@@ -1,8 +1,6 @@
 import * as tf from '@tensorflow/tfjs-core'
 import { loadLayersModel, type LayersModel } from '@tensorflow/tfjs-layers'
 import { setThreadsCount, setWasmPaths } from '@tensorflow/tfjs-backend-wasm'
-import '@tensorflow/tfjs-backend-webgl'
-import '@tensorflow/tfjs-backend-cpu'
 import { categories } from '../../../../packages/shared/game.ts'
 import { MODEL_INPUT_SIZE, MODEL_PIXEL_COUNT } from './preprocess.ts'
 
@@ -44,6 +42,26 @@ const DEFAULT_MODEL_URL = '/models/doodlenet/model.json'
 const DEFAULT_WASM_PATH = '/tfjs-wasm/'
 const DEFAULT_CACHE_KEY = 'indexeddb://lbbirks-doodlenet-v1'
 const DEFAULT_BACKENDS: readonly InferenceBackend[] = ['wasm', 'webgl', 'cpu']
+
+const backendModuleLoads = new Map<InferenceBackend, Promise<unknown>>()
+
+// Load fallback backends lazily so default WASM clients never download WebGL or CPU bundles.
+function loadBackendModule(backend: InferenceBackend): Promise<unknown> {
+  if (backend === 'wasm') return Promise.resolve()
+  let pending = backendModuleLoads.get(backend)
+  if (!pending) {
+    pending = (
+      backend === 'webgl'
+        ? import('@tensorflow/tfjs-backend-webgl')
+        : import('@tensorflow/tfjs-backend-cpu')
+    ).catch(err => {
+      backendModuleLoads.delete(backend)
+      throw err
+    })
+    backendModuleLoads.set(backend, pending)
+  }
+  return pending
+}
 
 export function isWebGpuAvailable(): boolean {
   return typeof navigator !== 'undefined' && 'gpu' in navigator && Boolean((navigator as { gpu?: unknown }).gpu)
@@ -132,10 +150,16 @@ export class DoodleNetRuntime {
     return copy
   }
 
-  private async selectBackend(preferred: readonly InferenceBackend[]): Promise<InferenceBackend> {
+  private async selectBackend(
+    preferred: readonly InferenceBackend[],
+    gen: number,
+  ): Promise<InferenceBackend | null> {
     let lastError: unknown = null
     for (const backend of preferred) {
+      if (gen !== this.loadGeneration) return null
       try {
+        await loadBackendModule(backend)
+        if (gen !== this.loadGeneration) return null
         if (backend === 'wasm') {
           setWasmPaths(this.options.wasmPath)
           // Single-threaded SIMD works on iOS Safari & Android Chrome without COOP/COEP headers.
@@ -145,11 +169,13 @@ export class DoodleNetRuntime {
         const ok = await tf.setBackend(backend)
         if (!ok) continue
         await tf.ready()
+        if (gen !== this.loadGeneration) return null
         if (tf.getBackend() === backend) return backend
       } catch (err) {
         lastError = err
       }
     }
+    if (gen !== this.loadGeneration) return null
     throw lastError instanceof Error ? lastError : new Error('No TensorFlow.js backend could be initialized')
   }
 
@@ -182,8 +208,8 @@ export class DoodleNetRuntime {
 
     let loadedModel: LayersModel | null = null
     try {
-      const backend = await this.selectBackend(this.options.preferredBackends)
-      if (gen !== this.loadGeneration) return this.getSnapshot()
+      const backend = await this.selectBackend(this.options.preferredBackends, gen)
+      if (!backend || gen !== this.loadGeneration) return this.getSnapshot()
 
       const loadStart = nowMs()
       let fromCache = false

@@ -161,6 +161,53 @@ test('bundled DoodleNet artifacts match verified SHA-256 digests and 345-class v
   assert.deepEqual(modelLabels, [...categories])
 })
 
+test('fallback TF.js backends stay lazily unloaded until requested and fall back cleanly', async () => {
+  // Default import of model.ts must register only wasm, keeping webgl and cpu off the initial path.
+  assert.ok(tf.findBackendFactory('wasm'), 'wasm backend should be eagerly available')
+  assert.equal(tf.findBackendFactory('webgl'), null, 'webgl backend must not be eagerly imported')
+  assert.equal(tf.findBackendFactory('cpu'), null, 'cpu backend must not be eagerly imported')
+
+  const cpuOnly = new DoodleNetRuntime({
+    modelSource: createDiskModelIOHandler(MODEL_DIR),
+    preferredBackends: ['cpu'],
+    cacheKey: null,
+  })
+  try {
+    const snap = await cpuOnly.load()
+    assert.equal(snap.status, 'ready')
+    assert.equal(snap.backend, 'cpu')
+    assert.ok(tf.findBackendFactory('cpu'), 'cpu backend should load on demand')
+    assert.equal(tf.findBackendFactory('webgl'), null, 'webgl must still remain unloaded when cpu is used')
+  } finally {
+    cpuOnly.dispose()
+  }
+
+  // Requesting webgl before cpu in Node (no WebGL context) lazily attempts webgl and falls back cleanly to cpu.
+  const baseline = tf.memory().numTensors
+  const fallback = new DoodleNetRuntime({
+    modelSource: createDiskModelIOHandler(MODEL_DIR),
+    preferredBackends: ['webgl', 'cpu'],
+    cacheKey: null,
+  })
+  try {
+    const snap = await fallback.load()
+    assert.equal(snap.status, 'ready')
+    assert.equal(snap.backend, 'cpu')
+
+    // Explicit webgl-only request fails cleanly without leaking tensors, and retry(['cpu']) recovers.
+    const webglOnly = await fallback.retry(['webgl'])
+    assert.equal(webglOnly.status, 'error')
+    assert.equal(tf.memory().numTensors, baseline)
+
+    const retried = await fallback.retry(['cpu'])
+    assert.equal(retried.status, 'ready')
+    assert.equal(retried.backend, 'cpu')
+  } finally {
+    fallback.dispose()
+  }
+  assert.equal(tf.memory().numTensors, baseline)
+})
+
 test('preprocessImageData handles blank, transparent, opaque white, colored ink, and bbox vs full', () => {
   // Blank transparent & blank opaque white canvases return null
   assert.equal(preprocessImageData(createRaster(128, 128, [0, 0, 0, 0])), null)
@@ -227,6 +274,29 @@ test('preprocessImageData handles blank, transparent, opaque white, colored ink,
   }
   assert.equal(fullRightHalfSum, 0)
   assert.ok(bboxRightHalfSum > 5)
+
+  // Reusable 56x56 scratch buffers must neither alias returned pixels nor leak stale values across calls
+  const dense = createRaster(256, 256, [0, 0, 0, 255])
+  const denseOut = preprocessImageData(dense, { mode: 'bbox' })
+  assert.ok(denseOut)
+  const edge = createRaster(256, 256, [0, 0, 0, 0])
+  drawSegment(edge, 0, 0, 40, 40, 4, [0, 0, 0, 255])
+  const edgeFirst = preprocessImageData(edge, { mode: 'bbox' })
+  const edgeSecond = preprocessImageData(edge, { mode: 'bbox' })
+  assert.ok(edgeFirst && edgeSecond)
+  assert.notEqual(edgeFirst.pixels, edgeSecond.pixels, 'returned Float32Array must be freshly allocated')
+  assert.deepEqual(edgeFirst.pixels, edgeSecond.pixels)
+  // Top-left padded cell (outside [0,256) source bounds) must be strictly zero, never stale ink from dense
+  assert.equal(edgeFirst.pixels[0], 0)
+
+  // Unaligned byteOffset Uint8ClampedArray produces identical output to aligned buffer
+  const unalignedBuf = new ArrayBuffer(edge.data.byteLength + 1)
+  const unalignedData = new Uint8ClampedArray(unalignedBuf, 1, edge.data.byteLength)
+  unalignedData.set(edge.data)
+  const unalignedOut = preprocessImageData({ width: edge.width, height: edge.height, data: unalignedData })
+  assert.ok(unalignedOut)
+  assert.equal(unalignedOut.fingerprint, edgeFirst.fingerprint)
+  assert.deepEqual(unalignedOut.pixels, edgeFirst.pixels)
 })
 
 test('real DoodleNet TF.js model classifies drawings with valid softmax and zero tensor leaks over 120 runs', async () => {
@@ -448,6 +518,7 @@ test('InferenceScheduler handles threshold drop, unchanged skip, blank reset, du
 })
 
 test('DoodleNetRuntime dispose() during in-flight load and warmup error leak zero tensors', async () => {
+  await import('@tensorflow/tfjs-backend-cpu')
   await tf.setBackend('cpu')
   await tf.ready()
   const baseline = tf.memory().numTensors

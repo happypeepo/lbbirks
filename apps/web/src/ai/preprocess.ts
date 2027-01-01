@@ -27,6 +27,12 @@ export type PreprocessedCanvas = {
 
 const INK_PIXEL_THRESHOLD = 0.05
 const MIN_INK_SUM = 2.0
+// Minimum alpha that can reach INK_PIXEL_THRESHOLD (13/255 = 0.051 > 0.05; 12/255 = 0.047 < 0.05).
+const MIN_INK_ALPHA = 13
+const SUB_GRID = MODEL_INPUT_SIZE * 2
+// Module-internal scratch buffers reused across synchronous calls to avoid per-tick 56x56 allocations.
+const subScratch = new Float32Array(SUB_GRID * SUB_GRID)
+const dilatedScratch = new Float32Array(SUB_GRID * SUB_GRID)
 
 /**
  * Computes normalized ink intensity in [0, 1] for an RGBA pixel.
@@ -65,6 +71,12 @@ export function preprocessImageData(
     return null
   }
 
+  const pixelCount = width * height
+  const pixels32 =
+    (data.byteOffset & 3) === 0
+      ? new Uint32Array(data.buffer, data.byteOffset, pixelCount)
+      : null
+
   let minX = width
   let minY = height
   let maxX = -1
@@ -73,18 +85,30 @@ export function preprocessImageData(
   let inkSum = 0
 
   for (let y = 0; y < height; y++) {
-    const rowOffset = y * width * 4
+    const rowPixel = y * width
+    const rowOffset = rowPixel * 4
+    let rowHasInk = false
     for (let x = 0; x < width; x++) {
+      if (pixels32 !== null) {
+        const px = pixels32[rowPixel + x]
+        // Fast-skip transparent (0,0,0,0) and opaque white (255,255,255,255) in one 32-bit check.
+        if (px === 0 || px === 0xffffffff) continue
+      }
       const idx = rowOffset + x * 4
-      const ink = pixelInk(data[idx], data[idx + 1], data[idx + 2], data[idx + 3])
+      const a = data[idx + 3]
+      if (a < MIN_INK_ALPHA) continue
+      const ink = pixelInk(data[idx], data[idx + 1], data[idx + 2], a)
       if (ink >= INK_PIXEL_THRESHOLD) {
         inkPixels++
         inkSum += ink
         if (x < minX) minX = x
         if (x > maxX) maxX = x
-        if (y < minY) minY = y
-        if (y > maxY) maxY = y
+        rowHasInk = true
       }
+    }
+    if (rowHasInk) {
+      if (y < minY) minY = y
+      if (y > maxY) maxY = y
     }
   }
 
@@ -124,11 +148,12 @@ export function preprocessImageData(
   if (mode === 'bbox') {
     // 2x supersampled (56x56) area-average -> adaptive 4-neighbor cross dilation -> 28x28 box average.
     // Restores Quick, Draw!'s ~1.47px stroke width on large drawings without blurring small drawings.
-    const grid = MODEL_INPUT_SIZE * 2
+    const grid = SUB_GRID
     const subStepX = cropW / grid
     const subStepY = cropH / grid
     const subArea = subStepX * subStepY
-    const sub = new Float32Array(grid * grid)
+    const sub = subScratch
+    sub.fill(0)
     let subMax = 0
 
     for (let gy = 0; gy < grid; gy++) {
@@ -136,21 +161,29 @@ export function preprocessImageData(
       const sy1 = sy0 + subStepY
       const yStart = Math.max(0, Math.floor(sy0))
       const yEnd = Math.min(height, Math.ceil(sy1))
+      if (yStart >= yEnd) continue
 
       for (let gx = 0; gx < grid; gx++) {
         const sx0 = cropX + gx * subStepX
         const sx1 = sx0 + subStepX
         const xStart = Math.max(0, Math.floor(sx0))
         const xEnd = Math.min(width, Math.ceil(sx1))
-        if (xStart >= xEnd || yStart >= yEnd) continue
+        if (xStart >= xEnd) continue
 
         let weightedInk = 0
         for (let sy = yStart; sy < yEnd; sy++) {
           const wy = Math.min(sy + 1, sy1) - Math.max(sy, sy0)
-          const rowOffset = sy * width * 4
+          const rowPixel = sy * width
+          const rowOffset = rowPixel * 4
           for (let sx = xStart; sx < xEnd; sx++) {
+            if (pixels32 !== null) {
+              const px = pixels32[rowPixel + sx]
+              if (px === 0 || px === 0xffffffff) continue
+            }
             const idx = rowOffset + sx * 4
-            const ink = pixelInk(data[idx], data[idx + 1], data[idx + 2], data[idx + 3])
+            const a = data[idx + 3]
+            if (a === 0) continue
+            const ink = pixelInk(data[idx], data[idx + 1], data[idx + 2], a)
             if (ink === 0) continue
             const wx = Math.min(sx + 1, sx1) - Math.max(sx, sx0)
             weightedInk += ink * wx * wy
@@ -167,7 +200,7 @@ export function preprocessImageData(
     let work = sub
 
     if (dilate > 0) {
-      const dilated = new Float32Array(grid * grid)
+      const dilated = dilatedScratch
       const boost = 1 + 0.2 * dilate
       for (let y = 0; y < grid; y++) {
         const row = y * grid
@@ -210,21 +243,29 @@ export function preprocessImageData(
       const sy1 = sy0 + stepY
       const yStart = Math.max(0, Math.floor(sy0))
       const yEnd = Math.min(height, Math.ceil(sy1))
+      if (yStart >= yEnd) continue
 
       for (let ox = 0; ox < MODEL_INPUT_SIZE; ox++) {
         const sx0 = cropX + ox * stepX
         const sx1 = sx0 + stepX
         const xStart = Math.max(0, Math.floor(sx0))
         const xEnd = Math.min(width, Math.ceil(sx1))
-        if (xStart >= xEnd || yStart >= yEnd) continue
+        if (xStart >= xEnd) continue
 
         let weightedInk = 0
         for (let sy = yStart; sy < yEnd; sy++) {
           const wy = Math.min(sy + 1, sy1) - Math.max(sy, sy0)
-          const rowOffset = sy * width * 4
+          const rowPixel = sy * width
+          const rowOffset = rowPixel * 4
           for (let sx = xStart; sx < xEnd; sx++) {
+            if (pixels32 !== null) {
+              const px = pixels32[rowPixel + sx]
+              if (px === 0 || px === 0xffffffff) continue
+            }
             const idx = rowOffset + sx * 4
-            const ink = pixelInk(data[idx], data[idx + 1], data[idx + 2], data[idx + 3])
+            const a = data[idx + 3]
+            if (a === 0) continue
+            const ink = pixelInk(data[idx], data[idx + 1], data[idx + 2], a)
             if (ink === 0) continue
             const wx = Math.min(sx + 1, sx1) - Math.max(sx, sx0)
             weightedInk += ink * wx * wy
