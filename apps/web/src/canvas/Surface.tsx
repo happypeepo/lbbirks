@@ -118,6 +118,7 @@ export function Surface({ ref, disabled = false, roundId, onInkChange }: Surface
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
+      if (disabled) return
       const target = event.target
       if (
         target instanceof HTMLElement &&
@@ -138,7 +139,7 @@ export function Surface({ ref, disabled = false, roundId, onInkChange }: Surface
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [historyState.canRedo, historyState.canUndo, redo, undo])
+  }, [disabled, historyState.canRedo, historyState.canUndo, redo, undo])
 
   function pointFromEvent(event: PointerEvent<HTMLCanvasElement>): DrawingPoint {
     const rect = event.currentTarget.getBoundingClientRect()

@@ -125,3 +125,99 @@ test('AI drawing preview recognizes locally and supports undo, redo, and reversi
   expect(await countInkPixels(page)).toBeGreaterThan(20)
   await expect(canvas).toHaveAttribute('aria-label', 'Drawing area')
 })
+
+test('board preview displays the parent-controlled timer, guesses, scores, and players', async ({ page }) => {
+  await page.goto('/src/gameplay/preview.html')
+  await expect(page.getByRole('heading', { name: 'Draw bicycle' })).toBeVisible()
+  await expect(page.getByTestId('round-number')).toHaveText('3')
+  await expect(page.getByTestId('round-time')).toHaveText('00:15')
+  await expect(page.getByTestId('player-score')).toHaveText('1,250 pts')
+  await expect(page.getByTestId('player-progress')).toHaveText('1 / 3 recognized')
+
+  await page.getByRole('button', { name: 'Simulate AI guess' }).click()
+  await expect(page.getByTestId('current-guess')).toHaveText('bicycle')
+  await expect(page.getByTestId('guess-confidence')).toContainText('84%')
+  await page.getByRole('button', { name: 'Repeat same AI guess' }).click()
+  await expect(page.getByTestId('guess-history').locator('li')).toHaveCount(1)
+  await page.getByRole('button', { name: 'Simulate different AI guess' }).click()
+  await expect(page.getByTestId('guess-history').locator('li')).toHaveCount(2)
+  await page.getByRole('button', { name: 'Repeat same AI guess' }).click()
+  await expect(page.getByTestId('guess-history').locator('li')).toHaveCount(2)
+})
+
+test('waiting and finished states lock tools, while a repeated-word new round resets the canvas', async ({ page }) => {
+  await page.goto('/src/gameplay/preview.html')
+  const canvas = page.locator('canvas')
+
+  await page.getByRole('button', { name: 'Wait for players' }).click()
+  await expect(page.getByTestId('round-state')).toHaveText('Waiting for players')
+  await expect(canvas).toHaveAttribute('aria-disabled', 'true')
+  await expect(page.getByRole('button', { name: 'Pencil' })).toBeDisabled()
+
+  await page.getByRole('button', { name: 'Start drawing' }).click()
+  await expect(page.getByTestId('round-state')).toHaveText('Drawing in progress')
+  await drawDot(page)
+  expect(await countInkPixels(page)).toBeGreaterThan(0)
+  await expect(page.getByRole('button', { name: 'Undo' })).toBeEnabled()
+
+  await page.getByRole('button', { name: 'Start next round' }).click()
+  await expect(page.getByRole('heading', { name: 'Draw bicycle' })).toBeVisible()
+  await expect(page.getByTestId('round-number')).toHaveText('4')
+  await expect(page.getByRole('button', { name: 'Undo' })).toBeDisabled()
+  expect(await countInkPixels(page)).toBe(0)
+
+  await drawDot(page)
+  expect(await countInkPixels(page)).toBeGreaterThan(0)
+  await page.getByRole('button', { name: 'Finish round' }).click()
+  await expect(page.getByTestId('round-state')).toHaveText('Round finished')
+  await expect(canvas).toHaveAttribute('aria-disabled', 'true')
+  await expect(page.getByRole('button', { name: 'Undo' })).toBeDisabled()
+  await expect(page.getByRole('button', { name: 'Clear' })).toBeDisabled()
+  await page.keyboard.press('Control+z')
+  expect(await countInkPixels(page)).toBeGreaterThan(0)
+})
+
+test('surface snapshot stays 512 square and drawing coordinates survive rotation', async ({ page }) => {
+  await page.goto('/src/gameplay/preview.html')
+  const canvas = page.locator('canvas')
+  await drawDot(page)
+  await page.getByRole('button', { name: 'Inspect snapshot' }).click()
+  await expect(page.getByTestId('snapshot-info')).toContainText('512 × 512')
+  await expect(page.getByTestId('snapshot-info')).toContainText('independent')
+
+  const inkBeforeRotation = await countInkPixels(page)
+  await page.setViewportSize({ width: 844, height: 390 })
+  await page.evaluate(() => window.scrollTo(0, 0))
+  await expect(canvas).toBeInViewport({ ratio: 0.95 })
+  await expect(page.getByTestId('round-time')).toBeInViewport({ ratio: 0.95 })
+  await expect(page.getByTestId('current-guess')).toBeInViewport({ ratio: 0.95 })
+  await expect(page.getByRole('toolbar', { name: 'Drawing tools' })).toBeInViewport({ ratio: 0.95 })
+  await expect(page.getByRole('button', { name: 'Clear' })).toBeInViewport({ ratio: 0.95 })
+  expect(await countInkPixels(page)).toBe(inkBeforeRotation)
+
+  const box = await canvas.boundingBox()
+  expect(box).not.toBeNull()
+  await page.mouse.click(box!.x + box!.width * 0.25, box!.y + box!.height * 0.25)
+  expect(await countInkPixels(page)).toBeGreaterThan(inkBeforeRotation)
+})
+
+test('compact portrait keeps the timer, AI guess, drawing tools, canvas, and clear action visible', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 })
+  await page.goto('/src/gameplay/preview.html')
+  await expect(page.getByTestId('round-time')).toBeInViewport({ ratio: 0.95 })
+  await expect(page.getByTestId('current-guess')).toBeInViewport({ ratio: 0.95 })
+  await expect(page.getByRole('toolbar', { name: 'Drawing tools' })).toBeInViewport({ ratio: 0.95 })
+  await expect(page.locator('canvas')).toBeInViewport({ ratio: 0.95 })
+  await expect(page.getByRole('button', { name: 'Clear' })).toBeInViewport({ ratio: 0.95 })
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1),
+  ).toBe(true)
+})
+
+async function drawDot(page: Page): Promise<void> {
+  const canvas = page.locator('canvas')
+  await canvas.scrollIntoViewIfNeeded()
+  const box = await canvas.boundingBox()
+  expect(box).not.toBeNull()
+  await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2)
+}

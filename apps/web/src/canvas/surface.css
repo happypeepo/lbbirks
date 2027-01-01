@@ -67,20 +67,44 @@
   cursor: crosshair;
 }
 
+.drawing-surface canvas[aria-disabled='true'] {
+  cursor: not-allowed;
+}
+
+@media (max-width: 480px) {
+  .drawing-toolbar {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 0.25rem;
+  }
+
+  .drawing-tool-group {
+    display: contents;
+  }
+
+  .drawing-toolbar button {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0.25rem 0.1rem;
+    font-size: 0.78rem;
+  }
+}
+
 @media (max-height: 460px) and (orientation: landscape) {
   .drawing-toolbar {
+    width: 100%;
     gap: 0.2rem;
   }
 
   .drawing-toolbar button {
-    min-height: 38px;
+    min-height: 44px;
     padding: 0.3rem 0.5rem;
   }
 
   .drawing-toolbar .drawing-color {
-    width: 38px;
-    min-width: 38px;
-    height: 38px;
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
   }
 
   .drawing-surface canvas {
