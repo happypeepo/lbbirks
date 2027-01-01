@@ -512,9 +512,11 @@ function ClassicMatchInner() {
               <div className="cm-surface-wrap" {...stroke.handlers}>
                 <Surface
                   ref={drawingRef}
-                  disabled={stroke.locked || game.eliminated}
+                  disabled={game.eliminated}
+                  locked={stroke.locked}
                   roundId={`${game.round}:${game.selectedWord?.id}`}
                   undoable={game.mode !== 'one_stroke'}
+                  onClear={handleClear}
                 />
                 {game.eliminated && (
                   <div className="cm-stroke-lock">
@@ -527,25 +529,15 @@ function ClassicMatchInner() {
                   </div>
                 )}
               </div>
-              <div className="cm-row" style={{ width: '100%' }}>
+              {game.mode === 'time_attack' && !game.eliminated && (
                 <button
                   type="button"
-                  className="cm-btn-secondary"
-                  disabled={game.eliminated || (game.mode !== 'time_attack' && game.solved)}
-                  onClick={handleClear}
+                  data-testid="skip-word-btn"
+                  onClick={() => void roomApi.skipWord(game.round)}
                 >
-                  Clear
+                  Skip Word
                 </button>
-                {game.mode === 'time_attack' && !game.eliminated && (
-                  <button
-                    type="button"
-                    data-testid="skip-word-btn"
-                    onClick={() => void roomApi.skipWord(game.round)}
-                  >
-                    Skip Word
-                  </button>
-                )}
-              </div>
+              )}
             </div>
 
             <aside className="cm-telemetry" aria-label="Live AI telemetry">

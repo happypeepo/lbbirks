@@ -368,23 +368,6 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
     margin-top: 0.4rem;
   }
-
-  .drawing-toolbar {
-    display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-    gap: 0.25rem;
-  }
-
-  .drawing-tool-group {
-    display: contents;
-  }
-
-  .drawing-toolbar button {
-    min-width: 44px;
-    min-height: 44px;
-    padding: 0.25rem 0.1rem;
-    font-size: 0.78rem;
-  }
 }
 
 @media (max-height: 460px) and (orientation: landscape) {
@@ -456,22 +439,5 @@
 
   .inf-actions {
     margin-top: 0.35rem;
-  }
-
-  .drawing-toolbar {
-    display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-    gap: 0.2rem;
-  }
-
-  .drawing-tool-group {
-    display: contents;
-  }
-
-  .drawing-toolbar button {
-    min-width: 44px;
-    min-height: 44px;
-    padding: 0.2rem 0.1rem;
-    font-size: 0.75rem;
   }
 }

@@ -1,4 +1,5 @@
 import { test, expect, type Browser, type Page, type TestInfo } from '@playwright/test'
+import { pickColor } from './pickColor.ts'
 import { typeName } from './typeName.ts'
 
 const SHOTS = process.env.LIVE_GAME_SHOTS
@@ -111,7 +112,7 @@ test('a player who is done watches the others draw, undo and clear, live', async
   await undo.click()
   await sees(ari, long, [0.3])
   await sam.page.getByRole('button', { name: 'Eraser' }).click()
-  await sam.page.getByRole('button', { name: 'Large brush' }).click()
+  await sam.page.getByLabel('Brush size').fill('27')
   await drawLine(sam.page, 0.3)
   await sees(ari, long, [])
   await sam.page.getByRole('button', { name: 'Pencil' }).click()
@@ -138,6 +139,63 @@ test('a player who is done watches the others draw, undo and clear, live', async
   await expect(ari.page.getByText('Nobody else is drawing')).toBeVisible()
   if (SHOTS) await ari.page.screenshot({ path: `${SHOTS}/${info.project.name}-watch-nobody.png` })
   for (const { page } of [ari, kim]) await page.context().close()
+})
+
+test('a spectator sees the artist’s colors, thickness, fills, erasing and undo, pixel for pixel', async ({ browser }, info) => {
+  test.setTimeout(60_000)
+  const [ari, sam] = await startMatch(browser, info, ['Ari', 'Sam'], 'classic')
+  ari.solve()
+  const watched = ari.page.getByRole('img', { name: 'Sam’s drawing' })
+  await expect(watched).toBeVisible()
+  const own = sam.page.getByLabel('Drawing area')
+  const box = (await own.boundingBox())!
+  const at = (x: number, y: number) => [box.x + x * box.width, box.y + y * box.height] as const
+  const pixels = (canvas: HTMLCanvasElement) => [...canvas.getContext('2d')!.getImageData(0, 0, 512, 512).data].join()
+  /** What both of them see at the middle of the ring, inside its right half, and outside it. */
+  const sees = async (middle: number[], right: number[], outside: number[]) => {
+    await expect.poll(() => watched.evaluate((canvas: HTMLCanvasElement) => {
+      const context = canvas.getContext('2d')!
+      return [[256, 256], [330, 300], [20, 20]].map(([x, y]) => [...context.getImageData(x, y, 1, 1).data])
+    })).toEqual([middle, right, outside])
+    expect(await watched.evaluate(pixels) === await own.evaluate(pixels), 'both boards are the same').toBe(true)
+  }
+  const none = [0, 0, 0, 0]
+  const blue = [0, 178, 255, 255]
+
+  // A thin ring that only just closes, which is what a fill could leak out of.
+  await sam.page.getByLabel('Brush size').fill('4')
+  await pickColor(sam.page, 'Yellow')
+  await sam.page.mouse.move(...at(0.8, 0.5))
+  await sam.page.mouse.down()
+  for (let i = 1; i <= 40; i++) {
+    const angle = (i / 40) * Math.PI * 2
+    await sam.page.mouse.move(...at(0.5 + Math.cos(angle) * 0.3, 0.5 + Math.sin(angle) * 0.3))
+  }
+  await sam.page.mouse.up()
+  await sam.page.getByRole('button', { name: 'Fill' }).click()
+  await pickColor(sam.page, 'Sky blue')
+  await sam.page.mouse.click(...at(0.5, 0.5))
+  await sees(blue, blue, none)
+
+  await sam.page.getByRole('button', { name: 'Eraser' }).click()
+  await sam.page.getByLabel('Brush size').fill('40')
+  await sam.page.mouse.move(...at(0.4, 0.5))
+  await sam.page.mouse.down()
+  await sam.page.mouse.move(...at(0.6, 0.5), { steps: 4 })
+  await sam.page.mouse.up()
+  await sees(none, blue, none)
+  if (SHOTS) {
+    await sam.page.screenshot({ path: `${SHOTS}/${info.project.name}-tools-artist.png` })
+    await ari.page.screenshot({ path: `${SHOTS}/${info.project.name}-tools-spectator.png` })
+  }
+
+  await sam.page.getByRole('button', { name: 'Undo' }).click()
+  await sees(blue, blue, none)
+  await sam.page.getByRole('button', { name: 'Undo' }).click()
+  await sees(none, none, none)
+  await sam.page.getByRole('button', { name: 'Redo' }).click()
+  await sees(blue, blue, none)
+  for (const { page } of [ari, sam]) await page.context().close()
 })
 
 test('Time Attack players keep their own board and are never watched', async ({ browser }, info) => {
