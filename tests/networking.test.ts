@@ -196,8 +196,7 @@ test('RoomStore integrates end-to-end with Fastify/Socket.IO server including re
     waitForSnapshot(guestStore, s => s.room?.phase === 'DRAWING'),
   ])
   // The phase event can precede the client's estimated round start by a few milliseconds.
-  await t.waitFor(() => hostStore.getLogicalTick() >= 1, { interval: 5, timeout: 500 })
-  assert.ok(hostStore.getLogicalTick() >= 1)
+  await t.waitFor(() => assert.ok(hostStore.getLogicalTick() >= 1), { interval: 5, timeout: 500 })
 
   // Simulate guest tab reload: dispose old guestStore and create a fresh RoomStore sharing storage2
   guestStore.dispose()

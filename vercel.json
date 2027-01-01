@@ -6,7 +6,7 @@
   "regions": ["bom1"],
   "functions": { "api/socket-io.ts": { "maxDuration": "max" } },
   "rewrites": [
-    { "source": "/api/socket-io/:path*", "destination": "/api/socket-io" },
+    { "source": "/api/socket-io/(.*)", "destination": "/api/socket-io" },
     { "source": "/preview/:path*", "destination": "/index.html" }
   ],
   "headers": [
