@@ -23,6 +23,7 @@ import {
 } from '../networking/index.ts'
 import { Critter, Icon, Logo, palette, type Look } from '../split/Art.tsx'
 import { AvatarPicker, clickSound, Countdown } from '../split/Controls.tsx'
+import { playMusic } from '../split/music.ts'
 import { Gallery } from './Gallery.tsx'
 import { deal, saveSketch, type Practice } from './practice.ts'
 import { useOneStroke } from './useOneStroke.ts'
@@ -53,6 +54,21 @@ function lookFor(name: string): Look {
 
 const points = (value: number) => `${value} ${value === 1 ? 'pt' : 'pts'}`
 
+const MUTED_KEY = 'lbbirks:muted'
+function soundWanted() {
+  try {
+    return localStorage.getItem(MUTED_KEY) === null
+  } catch {
+    return true
+  }
+}
+function rememberSound(on: boolean) {
+  try {
+    if (on) localStorage.removeItem(MUTED_KEY)
+    else localStorage.setItem(MUTED_KEY, '1')
+  } catch { /* Storage is blocked: the choice lasts until the page closes. */ }
+}
+
 export function Game() {
   const drawingRef = useRef<Drawing>(null)
   const help = useRef<HTMLDialogElement>(null)
@@ -64,7 +80,7 @@ export function Game() {
   const drawings = useRoundDrawings(drawingRef)
   const ranked = [...(board.roundSummary?.players ?? [])].sort((a, b) => b.roundPoints - a.roundPoints)
   const [look, setLook] = useState<Look>([0, 0, 0])
-  const [audio, setAudio] = useState(true)
+  const [audio, setAudio] = useState(soundWanted)
   const [focus, setFocus] = useState(false)
   const [practice, setPractice] = useState<Practice | null>(null)
   const solo = !room.room && practice?.screen === 'draw' ? practice : null
@@ -180,6 +196,7 @@ export function Game() {
   const inRoom = room.room !== null
   const screen = game.phase ? SCREENS[game.phase] : practice?.screen ?? 'home'
   const avatarFor = (id: string, player: string) => room.players.find(p => p.id === id)?.look ?? lookFor(player)
+  useEffect(() => (audio ? playMusic() : undefined), [audio])
   const clock = <span className="clock" role="timer">{timer.phaseRemainingSec}s</span>
   const roundLabel = game.mode === 'time_attack' ? 'Time Attack' : `Round ${game.round} of ${game.totalRounds}`
 
@@ -193,7 +210,10 @@ export function Game() {
           <Icon name="help" />
         </button>
         <button className="round" aria-label={audio ? 'Mute sounds' : 'Enable sounds'}
-          aria-pressed={audio} onClick={() => setAudio(!audio)}>
+          aria-pressed={audio} onClick={() => {
+            setAudio(!audio)
+            rememberSound(!audio)
+          }}>
           <Icon name={audio ? 'speaker' : 'mute'} />
         </button>
         <button className="round" aria-label={focus ? 'Exit focus mode' : 'Focus mode'}
