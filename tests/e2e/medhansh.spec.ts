@@ -99,7 +99,7 @@ test('drawing tools preserve ink, erase transparently, and keep clear undoable',
 test('AI drawing preview recognizes locally and supports undo, redo, and reversible clear', async ({ page }) => {
   await page.goto('/preview/board')
   await expect(page.getByTestId('model-status')).toContainText('Model: ready', { timeout: 30_000 })
-  await expect(page.getByRole('heading', { name: 'Draw flashlight' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Draw something for the AI to guess' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Ask AI to guess' })).toBeDisabled()
 
   const canvas = page.locator('canvas')

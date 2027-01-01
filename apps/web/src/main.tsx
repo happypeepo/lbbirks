@@ -8,9 +8,8 @@ import type { Choice } from '../../../packages/shared/game.ts'
 import './components/theme.css'
 
 function Preview() {
-  const [choice, select] = useState<Choice | null>(() =>
-    location.pathname === '/preview/board' ? sampleOffers[0] : null)
-  if (location.pathname === '/preview/inference') {
+  const [choice, select] = useState<Choice | null>(null)
+  if (location.pathname === '/preview/board' || location.pathname === '/preview/inference') {
     return <InferencePlayground />
   }
   if (location.pathname === '/preview/play') {
