@@ -1,0 +1,12 @@
+body { font: 1rem system-ui; background: #f7f4ea; color: #232345 }
+main { max-width: 32rem; margin: auto; padding: 1rem }
+header, footer { display: flex; justify-content: space-between; align-items: center; gap: .75rem }
+b { font-size: 1.4rem }
+section { display: grid; justify-items: center; gap: .75rem; margin-top: 1rem }
+h1, p { margin: 0; text-align: center }
+button { width: 100%; min-height: 48px; padding: .7rem; border: 0; border-radius: .8rem;
+  background: #4134b5; color: white; font: inherit; cursor: pointer }
+button:hover { background: #29236e }
+canvas { width: min(100%, 512px, calc(100dvh - 205px)); height: auto; touch-action: none;
+  background: white; border-radius: 12px; outline: 2px solid; cursor: crosshair }
+footer { width: 100% }
