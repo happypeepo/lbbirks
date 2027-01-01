@@ -1,11 +1,13 @@
 import type { Look } from '../../../packages/shared/avatar.ts'
 import { randomBytes } from 'node:crypto'
+import { DRAWING_GRACE_MS, MAX_SOLVED_DRAWINGS, type RoundDrawing } from '../../../packages/shared/drawings.ts'
 import { categories, offers, tickMs, type Choice, type Offers } from '../../../packages/shared/game.ts'
 import { classicPoints, qualifiesForRound, sortLeaderboard } from '../../../packages/shared/scoring.ts'
 import {
   DEFAULT_MATCH_SETTINGS,
   MAX_PLAYERS,
   MIN_PLAYERS,
+  isRoundOver,
   roundDurationForRound,
   totalTicksForDuration,
   type GamePhase,
@@ -42,6 +44,8 @@ export type EngineHooks = {
   onPlayerSolved?: (event: PlayerSolvedEvent) => void
   onRoomClosed?: (event: RoomClosedEvent) => void
   onSocketDetached?: (socketId: string, roomCode: string) => void
+  /** From the rooms, not the engine: a drawing that came in after its round ended. */
+  onDrawing?: (roomCode: string, drawing: RoundDrawing) => void
 }
 
 export type EngineOptions = {
@@ -80,6 +84,8 @@ type InternalPlayer = {
   eliminated: boolean
   eliminatedRound: number | null
   solvedCount: number
+  /** Time Attack words this player may hand in a drawing for. */
+  solvedWordIds: number[]
   lastSkipAt: number | null
   lastAcceptedTick: number
   disconnectAt: number | null
@@ -95,6 +101,7 @@ type InternalRoom = {
   round: number
   phaseEndsAt: number | null
   roundStartAt: number | null
+  roundEndedAt: number | null
   players: InternalPlayer[]
   playersById: Map<string, InternalPlayer>
   usedCategoryIds: Set<number>
@@ -196,6 +203,8 @@ export class MultiplayerEngine {
     const players = snapshot.players.map(
       (p): InternalPlayer => ({
         ...p,
+        // Rooms saved by the release before this field are still being played during a deployment.
+        solvedWordIds: p.solvedWordIds ?? [],
         offeredCategoryIds: new Set(p.offeredCategoryIds),
         disconnectTimer: null,
       })
@@ -247,6 +256,7 @@ export class MultiplayerEngine {
       round: 0,
       phaseEndsAt: null,
       roundStartAt: null,
+      roundEndedAt: null,
       players: [player],
       playersById: new Map([[player.id, player]]),
       usedCategoryIds: new Set(),
@@ -477,6 +487,7 @@ export class MultiplayerEngine {
       p.eliminated = false
       p.eliminatedRound = null
       p.solvedCount = 0
+      p.solvedWordIds = []
       p.lastSkipAt = null
       p.offeredCategoryIds.clear()
     }
@@ -615,6 +626,7 @@ export class MultiplayerEngine {
 
     if (room.settings.mode === 'time_attack') {
       const points = TIME_ATTACK_SOLVE_POINTS
+      if (player.solvedWordIds.length < MAX_SOLVED_DRAWINGS) player.solvedWordIds.push(payload.categoryId)
       player.solvedCount += 1
       player.solvedTick = payload.tick
       player.roundPoints += points
@@ -676,6 +688,43 @@ export class MultiplayerEngine {
       solved: true,
       points,
     }
+  }
+
+  /** Where this player's drawing belongs, if they may hand it in now. */
+  acceptDrawing(
+    socketId: string,
+    payload: { round: number; categoryId: number }
+  ): AckResult<{ code: string; playerId: string; roundStartAt: number }> {
+    const resolved = this.resolveSocket(socketId)
+    if (!resolved) return err('NOT_IN_ROOM', 'Not currently in a room')
+    const { room, player } = resolved
+
+    const over = isRoundOver(room.phase)
+    if ((room.phase !== 'DRAWING' && !over) || room.roundStartAt === null) {
+      return err('INVALID_PHASE', 'There is no round to hand in a drawing for')
+    }
+    if (payload.round !== room.round) {
+      return err('STALE_ROUND', `Expected round ${room.round}, received ${payload.round}`)
+    }
+    if (over && this.clock.now() - (room.roundEndedAt ?? 0) > DRAWING_GRACE_MS) {
+      return err('STALE_ROUND', 'The round ended too long ago')
+    }
+    const allowed =
+      room.settings.mode === 'time_attack'
+        ? player.solvedWordIds.includes(payload.categoryId)
+        : player.selectedWord?.id === payload.categoryId
+    if (!allowed) return err('INVALID_CHOICE', 'That is not your word to hand in')
+
+    return { ok: true, code: room.code, playerId: player.id, roundStartAt: room.roundStartAt }
+  }
+
+  /** The round whose drawings this player may see now. */
+  openGallery(socketId: string): AckResult<{ code: string; roundStartAt: number | null }> {
+    const resolved = this.resolveSocket(socketId)
+    if (!resolved) return err('NOT_IN_ROOM', 'Not currently in a room')
+    const { code, phase, roundStartAt } = resolved.room
+    if (!isRoundOver(phase)) return err('INVALID_PHASE', 'Drawings stay hidden until the round is over')
+    return { ok: true, code, roundStartAt }
   }
 
   rematch(socketId: string): AckResult<RoomStateAck> {
@@ -882,6 +931,7 @@ export class MultiplayerEngine {
 
   private finishRound(room: InternalRoom, endedReason: 'all_solved' | 'timeout'): void {
     this.clearPhaseTimer(room)
+    room.roundEndedAt = this.clock.now()
 
     let battleRoyaleDone = false
     if (room.settings.mode === 'battle_royale') {
@@ -1138,6 +1188,7 @@ export class MultiplayerEngine {
       eliminated: false,
       eliminatedRound: null,
       solvedCount: 0,
+      solvedWordIds: [],
       lastSkipAt: null,
       lastAcceptedTick: 0,
       disconnectAt: null,

@@ -12,6 +12,8 @@ export const GAME_PHASES = [
 
 export type GamePhase = (typeof GAME_PHASES)[number]
 
+export const isRoundOver = (phase?: GamePhase) => phase === 'ROUND_RESULTS' || phase === 'GAME_RESULTS'
+
 export const GAME_MODES = [
   'classic',
   'time_attack',

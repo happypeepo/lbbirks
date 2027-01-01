@@ -7,6 +7,7 @@ import { createClient } from 'redis'
 import { createApp } from '../apps/server/src/app.ts'
 import { RoomStore, type RoomStoreSnapshot } from '../apps/web/src/networking/roomStore.ts'
 import type { MatchSettings } from '../packages/shared/state.ts'
+import type { SharedStroke } from '../packages/shared/strokes.ts'
 
 // CI provides REDIS_URL. Locally a throwaway redis-server is used if one is installed.
 const hasRedis = Boolean(process.env.REDIS_URL) || spawnSync('redis-server', ['--version']).status === 0
@@ -185,6 +186,64 @@ test('a match survives its instance going away, and the player resumes on anothe
   const s = await until(back, 'drawing starts late but starts', x => x.room?.phase === 'DRAWING')
   assert.ok(before.privateState!.offers!.some(o => o.id === s.privateState!.selectedWord!.id))
   assert.ok((await solve(back, 1)).matched)
+})
+
+test('the results gallery spans instances, survives a reconnect and leaves with the room', options, async t => {
+  const url = await redisUrl(t)
+  const shared = prefix()
+  const a = await startServer(t, url, shared)
+  const b = await startServer(t, url, shared)
+  const [host, guest] = [player(t, a.address), player(t, b.address)]
+  const code = await seat([host, guest], { ...fast, roundCount: 1 })
+  const redis = await createClient({ url }).connect()
+  cleanup(t, () => redis.destroy())
+  const key = `${shared}:drawings:${code}`
+  const ink = (x: number): SharedStroke[] => [{ tool: 'pen', width: 10, color: '#111827', points: [x, 20, 90, 20] }]
+  const word = (s: RoomStore) => s.getSnapshot().privateState!.selectedWord!.id
+  const shown = (s: RoomStoreSnapshot) => s.drawings.map(d => [d.playerId, d.strokes[0].points[0]]).sort()
+
+  assert.ok((await host.startMatch()).ok)
+  await solve(host, 1)
+  assert.ok((await host.submitDrawing(1, word(host), ink(10))).ok)
+  const early = await guest.loadDrawings()
+  assert.equal(!early.ok && early.code, 'INVALID_PHASE')
+  assert.deepEqual(guest.getSnapshot().drawings, [])
+
+  // Ending the round by hand: the guest solves, then sends a drawing after the host already looked.
+  await solve(guest, 1)
+  await until(host, 'the round is over', s => s.room?.phase === 'ROUND_RESULTS')
+  assert.ok((await host.loadDrawings()).ok)
+  assert.deepEqual(shown(host.getSnapshot()), [['p1', 10]])
+  const stolen = await guest.submitDrawing(1, word(host), ink(50))
+  assert.equal(!stolen.ok && stolen.code, 'INVALID_CHOICE')
+  assert.ok((await guest.submitDrawing(1, word(guest), ink(50))).ok)
+  const both = [['p1', 10], ['p2', 50]]
+  assert.deepEqual(shown(await until(host, 'the late drawing arrives', s => s.drawings.length === 2)), both)
+
+  await until(host, 'the match still ends on time', s => s.room?.phase === 'GAME_RESULTS')
+  const back = player(t, a.address)
+  assert.ok((await back.reconnect(guest.getSnapshot().storedSession!)).ok)
+  assert.ok((await back.loadDrawings()).ok)
+  assert.deepEqual(shown(back.getSnapshot()), both)
+
+  const ttl = await redis.pTTL(key)
+  assert.ok(ttl > 0 && ttl <= 2 * 60 * 60_000)
+  assert.deepEqual((await redis.hKeys(key)).length, 3, 'one field per drawing and the round')
+
+  // A new match replaces the last one's drawings instead of adding to them.
+  assert.ok((await host.rematch()).ok)
+  assert.ok((await host.startMatch()).ok)
+  await solve(host, 1)
+  assert.ok((await host.submitDrawing(1, word(host), ink(30))).ok)
+  assert.equal((await redis.hKeys(key)).length, 2)
+  await solve(back, 1)
+  await until(host, 'the rematch round is over', s => s.room?.phase === 'ROUND_RESULTS')
+  assert.ok((await host.loadDrawings()).ok)
+  assert.deepEqual(shown(host.getSnapshot()), [['p1', 30]])
+
+  assert.ok((await host.leaveRoom()).ok)
+  assert.ok((await back.leaveRoom()).ok)
+  assert.equal(await redis.exists([key, `${shared}:room:${code}`]), 0)
 })
 
 test('players resume with fresh state when an instance may have missed updates', options, async t => {

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { createClient } from 'redis'
+import type { RoundDrawing } from '../../../packages/shared/drawings.ts'
 import type { AckResult, RoomSessionAck } from '../../../packages/shared/protocol.ts'
 import type { PublicRoomState } from '../../../packages/shared/state.ts'
 import type { Clock } from './clock.ts'
@@ -15,12 +16,12 @@ const MAX_ATTEMPTS = 25
 /**
  * Saves a room only if nobody else changed it since it was loaded, and announces the change in the
  * same step, so every server instance hears updates in the order they were saved.
- * ARGV: expected rev ('' = must not exist), new rev, new room ('' = delete), ttl, channel, message.
+ * KEYS: room, its drawings. ARGV: expected rev ('' = must not exist), new rev, new room ('' = delete), ttl, channel, message.
  */
 const COMMIT = `
 if (redis.call('HGET', KEYS[1], 'rev') or '') ~= ARGV[1] then return 0 end
 if ARGV[3] == '' then
-  redis.call('DEL', KEYS[1])
+  redis.call('DEL', KEYS[1], KEYS[2])
 else
   redis.call('HSET', KEYS[1], 'rev', ARGV[2], 'room', ARGV[3])
   redis.call('PEXPIRE', KEYS[1], ARGV[4])
@@ -28,9 +29,27 @@ end
 redis.call('PUBLISH', ARGV[5], ARGV[6])
 return 1`
 
+/**
+ * Keeps a drawing while its round is the room's latest, dropping those of the round before. Checking
+ * the phase in the same step means a drawing is either announced or there before anyone may ask for it.
+ * KEYS: room, its drawings. ARGV: round start, field, drawing, ttl, channel, message.
+ */
+const SAVE_DRAWING = `
+local saved = redis.call('HGET', KEYS[1], 'room')
+local room = saved and cjson.decode(saved)
+if not room or room.roundStartAt ~= tonumber(ARGV[1]) then return end
+if redis.call('HGET', KEYS[2], 'round') ~= ARGV[1] then
+  redis.call('DEL', KEYS[2])
+  redis.call('HSET', KEYS[2], 'round', ARGV[1])
+end
+redis.call('HSET', KEYS[2], ARGV[2], ARGV[3])
+redis.call('PEXPIRE', KEYS[2], ARGV[4])
+if room.phase ~= 'DRAWING' then redis.call('PUBLISH', ARGV[5], ARGV[6]) end`
+
 type HookName = keyof EngineHooks
 type RoomEvent = { [K in HookName]: [K, ...Parameters<NonNullable<EngineHooks[K]>>] }[HookName]
-type Announcement = { code: string; rev: number; nextAt: number | null; events: RoomEvent[] }
+/** Without `nextAt`, the room's next deadline is unchanged. */
+type Announcement = { code: string; rev: number; nextAt?: number | null; events: RoomEvent[] }
 
 /** Collects the engine's timers as deadlines instead of waiting for them. */
 class DeadlineClock implements Clock {
@@ -162,6 +181,26 @@ export class RedisRooms implements Rooms {
     return engine.getRoomState(code)
   }
 
+  async saveDrawing(code: string, drawing: RoundDrawing) {
+    const announcement: Announcement = { code, rev: 0, events: [['onDrawing', code, drawing]] }
+    await this.redis.eval(SAVE_DRAWING, {
+      keys: [this.roomKey(code), this.drawingsKey(code)],
+      arguments: [
+        String(drawing.roundStartAt),
+        `${drawing.playerId}:${drawing.categoryId}`,
+        JSON.stringify(drawing),
+        String(ROOM_TTL_MS),
+        this.channel,
+        JSON.stringify(announcement),
+      ],
+    })
+  }
+
+  async drawings(code: string, roundStartAt: number): Promise<RoundDrawing[]> {
+    const { round, ...drawings } = await this.redis.hGetAll(this.drawingsKey(code))
+    return Number(round) === roundStartAt ? Object.values(drawings).map(raw => JSON.parse(raw)) : []
+  }
+
   clockSync(clientSentAt: number) {
     return { ok: true as const, serverTime: Date.now(), clientSentAt }
   }
@@ -178,6 +217,10 @@ export class RedisRooms implements Rooms {
 
   private roomKey(code: string) {
     return `${this.prefix}:room:${code}`
+  }
+
+  private drawingsKey(code: string) {
+    return `${this.prefix}:drawings:${code}`
   }
 
   private async load(code: string): Promise<RoomSnapshot | null> {
@@ -237,7 +280,7 @@ export class RedisRooms implements Rooms {
       const rev = after?.rev ?? before!.rev + 1
       const announcement: Announcement = { code: roomCode, rev, nextAt, events }
       const committed = await this.redis.eval(COMMIT, {
-        keys: [this.roomKey(roomCode)],
+        keys: [this.roomKey(roomCode), this.drawingsKey(roomCode)],
         arguments: [
           before ? String(before.rev) : '',
           String(rev),
@@ -275,6 +318,7 @@ export class RedisRooms implements Rooms {
       }
       ;(this.hooks[name] as ((...a: unknown[]) => void) | undefined)?.(...args)
     }
+    if (nextAt === undefined) return
     if (this.timers.has(code) || this.localCodes().has(code)) this.schedule(code, nextAt)
   }
 

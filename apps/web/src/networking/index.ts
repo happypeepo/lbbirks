@@ -25,6 +25,7 @@ export {
   useWordSelection,
   type RoomProviderProps,
 } from './hooks.ts'
+export { useRoundDrawings } from './useRoundDrawings.ts'
 export {
   SyncedInferenceDriver,
   useDrawingInference,

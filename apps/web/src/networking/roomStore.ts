@@ -1,10 +1,13 @@
 import type { Look } from '../../../../packages/shared/avatar.ts'
+import { addDrawing, type RoundDrawing } from '../../../../packages/shared/drawings.ts'
+import type { SharedStroke } from '../../../../packages/shared/strokes.ts'
 import { io, type ManagerOptions, type Socket, type SocketOptions } from 'socket.io-client'
 import {
   SOCKET_PATH,
   type AckResult,
   type ClientToServerEvents,
   type ClockSyncAck,
+  type DrawingListAck,
   type ErrorCode,
   type GuessSubmitAck,
   type GuessSubmitPayload,
@@ -46,6 +49,8 @@ export type RoomStoreSnapshot = {
   reconnectToken: string | null
   storedSession: StoredSession | null
   lastSolved: PlayerSolvedEvent | null
+  /** Finished drawings of the latest round whose gallery opened. */
+  drawings: readonly RoundDrawing[]
   lastError: { code: ErrorCode; message: string } | null
   clock: ClockSyncSnapshot
 }
@@ -171,6 +176,7 @@ export class RoomStore {
       reconnectToken: null,
       storedSession: readStoredSession(this.storage, this.storageKey),
       lastSolved: null,
+      drawings: [],
       lastError: null,
       clock: this.clockSync.getSnapshot(),
     }
@@ -470,6 +476,22 @@ export class RoomStore {
     return res
   }
 
+  /** A drawing that arrives too late is only missing from the gallery, so the player is not told. */
+  submitDrawing(round: number, categoryId: number, strokes: SharedStroke[]): Promise<AckResult> {
+    return this.emitAck('drawing:submit', { round, categoryId, strokes })
+  }
+
+  async loadDrawings(): Promise<AckResult<DrawingListAck>> {
+    const res = await this.emitAck<DrawingListAck>('drawing:list')
+    if (this.disposed) return res
+    if (res.ok) {
+      this.updateSnapshot({ drawings: res.drawings.reduce(addDrawing, [...this.snapshot.drawings]) })
+    } else if (res.code !== 'INVALID_PHASE') {
+      this.updateSnapshot({ lastError: { code: res.code, message: res.message } })
+    }
+    return res
+  }
+
   async rematch(): Promise<AckResult<RoomStateAck>> {
     const res = await this.emitAck<RoomStateAck>('match:rematch')
     this.applyRoomAck(res)
@@ -561,6 +583,11 @@ export class RoomStore {
     this.socket.on('round:playerSolved', event => {
       if (this.disposed) return
       this.updateSnapshot({ lastSolved: event })
+    })
+
+    this.socket.on('round:drawing', drawing => {
+      if (this.disposed) return
+      this.updateSnapshot({ drawings: addDrawing(this.snapshot.drawings, drawing) })
     })
 
     this.socket.on('room:closed', () => {
@@ -719,6 +746,7 @@ export class RoomStore {
       reconnectToken: null,
       storedSession: null,
       lastSolved: null,
+      drawings: [],
     })
   }
 
