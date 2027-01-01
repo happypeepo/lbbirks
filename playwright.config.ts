@@ -22,6 +22,7 @@ export default defineConfig({
   projects: [
     { name: 'desktop', use: devices['Desktop Chrome'] },
     { name: 'touch', use: devices['Pixel 5'] },
-    { name: 'webkit', use: devices['iPhone 13'] },
+    // Multiple simultaneous WebKit matches compete for model warmup and miss real round deadlines.
+    { name: 'webkit', workers: 1, use: devices['iPhone 13'] },
   ],
 })
