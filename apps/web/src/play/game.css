@@ -89,6 +89,11 @@ small{font-size:15px;font-weight:500}
 .live .side .key.green{flex-grow:1.6}
 @media(orientation:portrait){
  .live.room .brand,.live.result .brand,.live.choose .brand{margin-top:6px}
+ /* Leave the two artists visible between the title and short panels. */
+ .live.choose,.live.result{align-items:start}
+ .live.choose main,.live.result main{gap:clamp(52px,calc(41svh - 155px),310px)}
+ .live.result .resultArt{width:min(200px,25svh)}
+ .live.result main:has(.resultArt){gap:clamp(14px,calc(70svh - 414px),260px)}
  .live:not(.home) .sky{background-position:top center}
  .live .toast{font-size:16px}
  .live.home main:has(.toast),.live.home main:has(.stack){gap:16px}
