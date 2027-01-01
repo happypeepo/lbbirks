@@ -57,6 +57,8 @@ type InternalPlayer = {
   name: string
   score: number
   connected: boolean
+  left: boolean
+  graceExpired: boolean
   ready: boolean
   modelReady: boolean
   offers: Offers | null
@@ -91,6 +93,17 @@ type SocketBinding = {
 
 function err(code: ErrorCode, message: string): AckResult<never> {
   return { ok: false, code, message }
+}
+
+function mergeSettings(base: MatchSettings, partial?: Partial<MatchSettings>): MatchSettings {
+  if (!partial) return { ...base }
+  const next: MatchSettings = { ...base }
+  if (partial.roundDurationSec !== undefined) next.roundDurationSec = partial.roundDurationSec
+  if (partial.roundCount !== undefined) next.roundCount = partial.roundCount
+  if (partial.wordSelectionMs !== undefined) next.wordSelectionMs = partial.wordSelectionMs
+  if (partial.countdownMs !== undefined) next.countdownMs = partial.countdownMs
+  if (partial.roundResultsMs !== undefined) next.roundResultsMs = partial.roundResultsMs
+  return next
 }
 
 export class MultiplayerEngine {
@@ -145,7 +158,7 @@ export class MultiplayerEngine {
     }
 
     const code = this.generateUniqueRoomCode()
-    const settings: MatchSettings = { ...DEFAULT_MATCH_SETTINGS, ...partialSettings }
+    const settings = mergeSettings(DEFAULT_MATCH_SETTINGS, partialSettings)
     const player = this.createPlayer(socketId, name)
 
     const room: InternalRoom = {
@@ -225,7 +238,7 @@ export class MultiplayerEngine {
     if (!room) return err('ROOM_NOT_FOUND', `Room ${code} does not exist`)
 
     const player = room.players.find(p => p.id === playerId)
-    if (!player || player.reconnectToken !== reconnectToken) {
+    if (!player || player.left || player.reconnectToken !== reconnectToken) {
       return err('INVALID_RECONNECT', 'Invalid player ID or reconnect token')
     }
 
@@ -246,6 +259,7 @@ export class MultiplayerEngine {
 
     player.socketId = socketId
     player.connected = true
+    player.graceExpired = false
     this.socketBindings.set(socketId, { roomCode: room.code, playerId: player.id })
 
     const host = room.players.find(p => p.id === room.hostId)
@@ -279,6 +293,8 @@ export class MultiplayerEngine {
       room.players = room.players.filter(p => p.id !== player.id)
     } else {
       player.connected = false
+      player.left = true
+      player.graceExpired = true
       // Explicit leave forfeits reconnect ability for this session.
       player.reconnectToken = this.tokenFactory()
     }
@@ -295,6 +311,7 @@ export class MultiplayerEngine {
     this.socketBindings.delete(socketId)
     player.socketId = null
     player.connected = false
+    player.graceExpired = false
 
     this.clearDisconnectTimer(player)
     player.disconnectTimer = this.clock.setTimeout(() => {
@@ -308,6 +325,15 @@ export class MultiplayerEngine {
         }
         this.ensureConnectedHost(room)
         this.hooks.onRoomState?.(this.toPublicRoom(room))
+        return
+      }
+      player.graceExpired = true
+      if (room.phase === 'WORD_SELECTION' && this.allActiveSelected(room)) {
+        this.enterCountdown(room)
+        return
+      }
+      if (room.phase === 'DRAWING' && this.allActiveSolved(room)) {
+        this.finishRound(room, 'all_solved')
       }
     }, this.disconnectGraceMs)
 
@@ -322,7 +348,7 @@ export class MultiplayerEngine {
     if (room.hostId !== player.id) return err('NOT_HOST', 'Only the host can update settings')
     if (room.phase !== 'LOBBY') return err('INVALID_PHASE', 'Settings can only be changed in the lobby')
 
-    room.settings = { ...room.settings, ...partial }
+    room.settings = mergeSettings(room.settings, partial)
     const publicRoom = this.toPublicRoom(room)
     this.hooks.onRoomState?.(publicRoom)
     return { ok: true, room: publicRoom }
@@ -414,7 +440,7 @@ export class MultiplayerEngine {
     player.wordSelected = true
     this.emitPrivate(room, player)
 
-    if (this.allConnectedSelected(room)) {
+    if (this.allActiveSelected(room)) {
       this.enterCountdown(room)
     } else {
       this.hooks.onRoomState?.(this.toPublicRoom(room))
@@ -447,7 +473,7 @@ export class MultiplayerEngine {
     }
 
     const now = this.clock.now()
-    const serverTick = Math.floor((now - room.roundStartAt) / tickMs) + 1
+    const serverTick = Math.max(1, Math.floor((now - room.roundStartAt) / tickMs) + 1)
     if (payload.tick > serverTick + this.futureSkewToleranceTicks) {
       return err('FUTURE_TICK', `Tick ${payload.tick} is ahead of server tick ${serverTick}`)
     }
@@ -493,7 +519,7 @@ export class MultiplayerEngine {
       points,
     })
 
-    if (this.allConnectedSolved(room)) {
+    if (this.allActiveSolved(room)) {
       this.finishRound(room, 'all_solved')
     } else {
       this.hooks.onRoomState?.(this.toPublicRoom(room))
@@ -531,6 +557,8 @@ export class MultiplayerEngine {
 
     for (const p of room.players) {
       p.score = 0
+      p.left = false
+      p.graceExpired = false
       p.ready = true
       p.offers = null
       p.selectedWord = null
@@ -692,7 +720,7 @@ export class MultiplayerEngine {
   private afterPlayerDeparture(room: InternalRoom, explicitLeave: boolean): void {
     const connected = room.players.filter(p => p.connected)
 
-    if (room.players.length === 0 || (explicitLeave && connected.length === 0)) {
+    if (room.players.length === 0 || room.players.every(p => p.left)) {
       this.destroyRoom(room, 'empty')
       return
     }
@@ -705,14 +733,16 @@ export class MultiplayerEngine {
       return
     }
 
-    if (room.phase === 'WORD_SELECTION' && this.allConnectedSelected(room)) {
-      this.enterCountdown(room)
-      return
-    }
+    if (explicitLeave) {
+      if (room.phase === 'WORD_SELECTION' && this.allActiveSelected(room)) {
+        this.enterCountdown(room)
+        return
+      }
 
-    if (room.phase === 'DRAWING' && this.allConnectedSolved(room)) {
-      this.finishRound(room, 'all_solved')
-      return
+      if (room.phase === 'DRAWING' && this.allActiveSolved(room)) {
+        this.finishRound(room, 'all_solved')
+        return
+      }
     }
 
     this.hooks.onRoomState?.(this.toPublicRoom(room))
@@ -749,14 +779,18 @@ export class MultiplayerEngine {
     if (replacement) room.hostId = replacement.id
   }
 
-  private allConnectedSelected(room: InternalRoom): boolean {
-    const connected = room.players.filter(p => p.connected)
-    return connected.length > 0 && connected.every(p => p.wordSelected)
+  private activePlayers(room: InternalRoom): InternalPlayer[] {
+    return room.players.filter(p => !p.left && (p.connected || !p.graceExpired))
   }
 
-  private allConnectedSolved(room: InternalRoom): boolean {
-    const connected = room.players.filter(p => p.connected)
-    return connected.length > 0 && connected.every(p => p.solved)
+  private allActiveSelected(room: InternalRoom): boolean {
+    const active = this.activePlayers(room)
+    return active.length > 0 && active.every(p => p.wordSelected)
+  }
+
+  private allActiveSolved(room: InternalRoom): boolean {
+    const active = this.activePlayers(room)
+    return active.length > 0 && active.every(p => p.solved)
   }
 
   private drawOffers(room: InternalRoom, roundAllocated: Set<number>): Offers {
@@ -799,6 +833,8 @@ export class MultiplayerEngine {
       name,
       score: 0,
       connected: true,
+      left: false,
+      graceExpired: false,
       ready: true,
       modelReady: false,
       offers: null,

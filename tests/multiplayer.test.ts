@@ -791,3 +791,142 @@ test('Socket.IO integration: 8 concurrent clients, wire privacy, clock sync, rec
   assert.equal(rematchAck.ok, true)
   if (rematchAck.ok) assert.equal(rematchAck.room.phase, 'LOBBY')
 })
+
+test('verifier edge cases: transient disconnect preservation, lobby grace, zero timers, and undefined settings', () => {
+  const clock = new FakeClock(300_000)
+  const privateBySocket = new Map<string, PrivatePlayerState>()
+  const closed: RoomClosedEvent[] = []
+  const engine = new MultiplayerEngine({
+    clock,
+    rng: makeRng(123),
+    tokenFactory: makeTokenFactory(),
+    futureSkewToleranceTicks: 0,
+    disconnectGraceMs: 5_000,
+    emptyRoomTtlMs: 15_000,
+    hooks: {
+      onPlayerPrivate: (socketId, state) => privateBySocket.set(socketId, state),
+      onRoomClosed: e => closed.push(e),
+    },
+  })
+
+  // (e) undefined fields in partial settings must not clobber valid defaults
+  const created = engine.createRoom('h1', 'Host', {
+    roundCount: undefined,
+    roundDurationSec: 60,
+    countdownMs: 0,
+    roundResultsMs: 0,
+  })
+  assert.equal(created.ok, true)
+  if (!created.ok) return
+  const code = created.room.code
+  assert.equal(created.room.settings.roundCount, 10)
+  assert.equal(created.room.totalTicks, 120)
+
+  const updUndef = engine.updateSettings('h1', { roundDurationSec: undefined, roundCount: 2 })
+  assert.equal(updUndef.ok, true)
+  if (updUndef.ok) {
+    assert.equal(updUndef.room.settings.roundDurationSec, 60)
+    assert.equal(updUndef.room.settings.roundCount, 2)
+  }
+
+  // (a) Lobby disconnectGraceMs: reconnect before grace succeeds; after grace fails with INVALID_RECONNECT
+  const g1 = engine.joinRoom('g1', code, 'Guest1')
+  assert.equal(g1.ok, true)
+  if (!g1.ok) return
+  engine.handleDisconnect('g1')
+  clock.advanceBy(4_000)
+  const beforeGrace = engine.reconnectPlayer('g1-re', code, g1.playerId, g1.reconnectToken)
+  assert.equal(beforeGrace.ok, true)
+
+  engine.handleDisconnect('g1-re')
+  clock.advanceBy(5_000) // grace expired -> removed from LOBBY
+  assert.equal(engine.getRoomState(code)!.players.length, 1)
+  const afterGrace = engine.reconnectPlayer('g1-late', code, g1.playerId, g1.reconnectToken)
+  assert.equal(afterGrace.ok, false)
+  if (!afterGrace.ok) assert.equal(afterGrace.code, 'INVALID_RECONNECT')
+
+  // (d) Explicit leaveRoom while another player is transiently disconnected preserves room for emptyRoomTtlMs
+  const g2 = engine.joinRoom('g2', code, 'Guest2')
+  assert.equal(g2.ok, true)
+  if (!g2.ok) return
+  engine.handleDisconnect('h1')
+  assert.equal(engine.getRoomState(code)!.hostId, g2.playerId) // host transferred on disconnect
+  clock.advanceBy(1_000)
+  engine.leaveRoom('g2')
+  assert.equal(engine.getRoomCount(), 1) // room preserved for h1!
+  const h1Reconn = engine.reconnectPlayer('h1-re', code, created.playerId, created.reconnectToken)
+  assert.equal(h1Reconn.ok, true)
+
+  // Re-join g3 & test (c) transient disconnect does NOT forfeit round, while explicit leaveRoom DOES end round
+  const g3 = engine.joinRoom('g3', code, 'Guest3')
+  assert.equal(g3.ok, true)
+  if (!g3.ok) return
+  engine.setModelReady('h1-re', true)
+  engine.setModelReady('g3', true)
+  assert.equal(engine.startMatch('h1-re').ok, true)
+
+  const h1Word = privateBySocket.get('h1-re')!.offers![0]
+  const g3Word = privateBySocket.get('g3')!.offers![0]
+  assert.equal(engine.selectWord('h1-re', { round: 1, categoryId: h1Word.id }).ok, true)
+  assert.equal(engine.selectWord('g3', { round: 1, categoryId: g3Word.id }).ok, true)
+  // (e) countdownMs: 0 goes straight into DRAWING
+  assert.equal(engine.getRoomState(code)!.phase, 'DRAWING')
+
+  // Host solves at tick 1 (also verifies serverTick clamping >= 1 with futureSkewToleranceTicks=0)
+  const h1Solve = engine.submitGuess('h1-re', { round: 1, tick: 1, categoryId: h1Word.id, confidence: 0.9 })
+  assert.equal(h1Solve.ok, true)
+
+  // Guest3 has a transient 1s disconnect -> round MUST stay in DRAWING, NOT forfeit Guest3!
+  engine.handleDisconnect('g3')
+  assert.equal(engine.getRoomState(code)!.phase, 'DRAWING')
+  clock.advanceBy(1_000) // tick 3
+  const g3Reconn = engine.reconnectPlayer('g3-re', code, g3.playerId, g3.reconnectToken)
+  assert.equal(g3Reconn.ok, true)
+  const g3Solve = engine.submitGuess('g3-re', { round: 1, tick: 3, categoryId: g3Word.id, confidence: 0.9 })
+  assert.equal(g3Solve.ok, true)
+  assert.equal(engine.getRoomState(code)!.phase, 'ROUND_RESULTS')
+
+  // (b) Disconnect during ROUND_RESULTS + host transfer + roundResultsMs: 0 advancing to Round 2
+  engine.handleDisconnect('h1-re')
+  assert.equal(engine.getRoomState(code)!.hostId, g3.playerId)
+  clock.advanceBy(0) // fires 0ms roundResultsMs timer -> Round 2 WORD_SELECTION
+  assert.equal(engine.getRoomState(code)!.phase, 'WORD_SELECTION')
+  assert.equal(engine.getRoomState(code)!.round, 2)
+  assert.equal(engine.reconnectPlayer('h1-v3', code, created.playerId, created.reconnectToken).ok, true)
+
+  // Round 2: explicit leaveRoom DOES allow early finish when remaining player solves
+  const r2h1 = privateBySocket.get('h1-v3')!.offers![0]
+  const r2g3 = privateBySocket.get('g3-re')!.offers![0]
+  engine.selectWord('h1-v3', { round: 2, categoryId: r2h1.id })
+  engine.selectWord('g3-re', { round: 2, categoryId: r2g3.id })
+  assert.equal(engine.getRoomState(code)!.phase, 'DRAWING')
+
+  engine.submitGuess('h1-v3', { round: 2, tick: 1, categoryId: r2h1.id, confidence: 0.9 })
+  engine.leaveRoom('g3-re')
+  assert.equal(engine.getRoomState(code)!.phase, 'ROUND_RESULTS')
+  clock.advanceBy(0)
+  assert.equal(engine.getRoomState(code)!.phase, 'GAME_RESULTS')
+
+  // Test disconnect during COUNTDOWN with positive countdownMs
+  const r2 = engine.createRoom('c1', 'C1', { roundCount: 1, countdownMs: 2_000, roundResultsMs: 1_000 })
+  assert.equal(r2.ok, true)
+  if (!r2.ok) return
+  const c2 = engine.joinRoom('c2', r2.room.code, 'C2')
+  assert.equal(c2.ok, true)
+  if (!c2.ok) return
+  engine.setModelReady('c1', true)
+  engine.setModelReady('c2', true)
+  engine.startMatch('c1')
+  engine.selectWord('c1', { round: 1, categoryId: privateBySocket.get('c1')!.offers![0].id })
+  engine.selectWord('c2', { round: 1, categoryId: privateBySocket.get('c2')!.offers![0].id })
+  assert.equal(engine.getRoomState(r2.room.code)!.phase, 'COUNTDOWN')
+  engine.handleDisconnect('c1')
+  assert.equal(engine.getRoomState(r2.room.code)!.hostId, c2.playerId)
+  clock.advanceBy(2_000)
+  assert.equal(engine.getRoomState(r2.room.code)!.phase, 'DRAWING')
+  assert.equal(engine.reconnectPlayer('c1-re', r2.room.code, r2.playerId, r2.reconnectToken).ok, true)
+
+  engine.dispose()
+  assert.equal(clock.pendingCount(), 0)
+  assert.equal(closed.length, 0)
+})

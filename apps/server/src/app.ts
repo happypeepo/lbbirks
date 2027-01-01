@@ -71,7 +71,12 @@ export function createApp(options: AppOptions = {}) {
       const res = engine.createRoom(socket.id, parsed.value.name, parsed.value.settings)
       if (res.ok && !socket.rooms.has(res.room.code)) {
         await socket.join(res.room.code)
-        socket.emit('room:state', res.room)
+        if (engine.getSocketRoomCode(socket.id) === res.room.code) {
+          const latest = engine.getRoomState(res.room.code)
+          if (latest) socket.emit('room:state', latest)
+        } else {
+          await socket.leave(res.room.code)
+        }
       }
       reply(ack, res)
     })
@@ -85,7 +90,12 @@ export function createApp(options: AppOptions = {}) {
       const res = engine.joinRoom(socket.id, parsed.value.code, parsed.value.name)
       if (res.ok && !socket.rooms.has(res.room.code)) {
         await socket.join(res.room.code)
-        socket.emit('room:state', res.room)
+        if (engine.getSocketRoomCode(socket.id) === res.room.code) {
+          const latest = engine.getRoomState(res.room.code)
+          if (latest) socket.emit('room:state', latest)
+        } else {
+          await socket.leave(res.room.code)
+        }
       }
       reply(ack, res)
     })
@@ -104,7 +114,12 @@ export function createApp(options: AppOptions = {}) {
       )
       if (res.ok && !socket.rooms.has(res.room.code)) {
         await socket.join(res.room.code)
-        socket.emit('room:state', res.room)
+        if (engine.getSocketRoomCode(socket.id) === res.room.code) {
+          const latest = engine.getRoomState(res.room.code)
+          if (latest) socket.emit('room:state', latest)
+        } else {
+          await socket.leave(res.room.code)
+        }
       }
       reply(ack, res)
     })
