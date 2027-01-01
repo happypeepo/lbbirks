@@ -6,6 +6,7 @@ import {
   DEFAULT_MATCH_SETTINGS,
   MAX_PLAYERS,
   MIN_PLAYERS,
+  isStillDrawing,
   roundDurationForRound,
   totalTicksForDuration,
   type GamePhase,
@@ -18,6 +19,7 @@ import {
 import type {
   AckResult,
   ClockSyncAck,
+  DrawingWatchPayload,
   ErrorCode,
   GuessSubmitAck,
   GuessSubmitPayload,
@@ -36,12 +38,16 @@ const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 const ROOM_CODE_LENGTH = 6
 const TIME_ATTACK_SOLVE_POINTS = 100
 
+/** The sockets that should see this player's drawing. Nobody means the drawer can stop sending. */
+export type Audience = { playerId: string; round: number; watchers: string[] }
+
 export type EngineHooks = {
   onRoomState?: (room: PublicRoomState) => void
   onPlayerPrivate?: (socketId: string, state: PrivatePlayerState) => void
   onPlayerSolved?: (event: PlayerSolvedEvent) => void
   onRoomClosed?: (event: RoomClosedEvent) => void
   onSocketDetached?: (socketId: string, roomCode: string) => void
+  onAudience?: (drawerSocketId: string, audience: Audience) => void
 }
 
 export type EngineOptions = {
@@ -82,6 +88,7 @@ type InternalPlayer = {
   solvedCount: number
   lastSkipAt: number | null
   lastAcceptedTick: number
+  watching: string | null
   disconnectAt: number | null
   disconnectTimer: TimerHandle | null
 }
@@ -336,11 +343,14 @@ export class MultiplayerEngine {
 
     this.clearDisconnectTimer(player)
     this.clearEmptyTimer(room)
+    // A returning watcher asks again; a returning drawer is told again.
+    this.setWatching(room, player, null)
 
     player.socketId = socketId
     player.connected = true
     player.graceExpired = false
     this.socketBindings.set(socketId, { roomCode: room.code, playerId: player.id })
+    if (room.players.some(p => p.watching === player.id)) this.emitAudience(room, player)
 
     const host = room.playersById.get(room.hostId)
     if (!host || !host.connected) {
@@ -364,6 +374,8 @@ export class MultiplayerEngine {
     if (!resolved) return err('NOT_IN_ROOM', 'Not currently in a room')
 
     const { room, player } = resolved
+    this.setWatching(room, player, null)
+    this.endAudiences(room, [player])
     this.clearDisconnectTimer(player)
     this.socketBindings.delete(socketId)
     player.socketId = null
@@ -388,6 +400,7 @@ export class MultiplayerEngine {
     if (!resolved) return
 
     const { room, player } = resolved
+    this.setWatching(room, player, null)
     this.socketBindings.delete(socketId)
     player.socketId = null
     player.connected = false
@@ -661,6 +674,7 @@ export class MultiplayerEngine {
       points,
       solvedCount: player.solvedCount,
     })
+    this.endAudiences(room, [player])
 
     if (this.allActiveSolved(room)) {
       this.finishRound(room, 'all_solved')
@@ -676,6 +690,29 @@ export class MultiplayerEngine {
       solved: true,
       points,
     }
+  }
+
+  watchPlayer(socketId: string, payload: DrawingWatchPayload): AckResult {
+    const resolved = this.resolveSocket(socketId)
+    if (!resolved) return err('NOT_IN_ROOM', 'Not currently in a room')
+    const { room, player } = resolved
+
+    if (room.settings.mode === 'time_attack' || room.phase !== 'DRAWING') {
+      return err('INVALID_PHASE', 'Nobody can be watched right now')
+    }
+    if (payload.round !== room.round) {
+      return err('STALE_ROUND', `Expected round ${room.round}, received ${payload.round}`)
+    }
+    if (!player.solved && !player.eliminated) {
+      return err('INVALID_PHASE', 'Finish your own drawing before you watch others')
+    }
+    const drawer = room.playersById.get(payload.playerId)
+    if (!drawer || !isStillDrawing(drawer)) {
+      return err('INVALID_CHOICE', 'That player is not drawing')
+    }
+
+    this.setWatching(room, player, drawer)
+    return { ok: true }
   }
 
   rematch(socketId: string): AckResult<RoomStateAck> {
@@ -882,6 +919,7 @@ export class MultiplayerEngine {
 
   private finishRound(room: InternalRoom, endedReason: 'all_solved' | 'timeout'): void {
     this.clearPhaseTimer(room)
+    this.endAudiences(room, room.players)
 
     let battleRoyaleDone = false
     if (room.settings.mode === 'battle_royale') {
@@ -1140,6 +1178,7 @@ export class MultiplayerEngine {
       solvedCount: 0,
       lastSkipAt: null,
       lastAcceptedTick: 0,
+      watching: null,
       disconnectAt: null,
       disconnectTimer: null,
     }
@@ -1183,6 +1222,28 @@ export class MultiplayerEngine {
     if (player.offers) payload.offers = player.offers
     if (player.selectedWord) payload.selectedWord = player.selectedWord
     this.hooks.onPlayerPrivate?.(player.socketId, payload)
+  }
+
+  private setWatching(room: InternalRoom, watcher: InternalPlayer, drawer: InternalPlayer | null): void {
+    const previous = watcher.watching ? room.playersById.get(watcher.watching) : undefined
+    watcher.watching = drawer?.id ?? null
+    if (previous && previous !== drawer) this.emitAudience(room, previous)
+    if (drawer) this.emitAudience(room, drawer)
+  }
+
+  private endAudiences(room: InternalRoom, drawers: InternalPlayer[]): void {
+    for (const drawer of drawers) {
+      const watchers = room.players.filter(p => p.watching === drawer.id)
+      if (watchers.length === 0) continue
+      for (const watcher of watchers) watcher.watching = null
+      this.emitAudience(room, drawer)
+    }
+  }
+
+  private emitAudience(room: InternalRoom, drawer: InternalPlayer): void {
+    if (!drawer.socketId) return
+    const watchers = room.players.flatMap(p => (p.watching === drawer.id && p.socketId ? [p.socketId] : []))
+    this.hooks.onAudience?.(drawer.socketId, { playerId: drawer.id, round: room.round, watchers })
   }
 
   private toPublicRoom(room: InternalRoom): PublicRoomState {

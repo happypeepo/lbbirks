@@ -1,0 +1,7 @@
+/* The player's own board and chat stay mounted underneath, so their ink is kept. */
+.arena>[hidden]{display:none}
+.watch .sketch{padding:0;cursor:default;touch-action:auto}
+.live .arena .people li{padding:0}
+.watch-player{width:100%;min-height:50px;justify-content:flex-start;gap:10px;padding:4px 12px 4px 6px;border-radius:12px;text-align:left}
+.watch-player:focus-visible{outline-offset:-3px}
+.board.watch .lock{place-items:center;background:#f3ecd8}

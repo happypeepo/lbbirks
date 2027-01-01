@@ -187,6 +187,99 @@ test('a match survives its instance going away, and the player resumes on anothe
   assert.ok((await solve(back, 1)).matched)
 })
 
+/** A round in which the last player is done and the others still draw. */
+async function watchableRound(stores: RoomStore[]) {
+  const code = await seat(stores, { ...fast, roundDurationSec: 60 })
+  assert.ok((await stores[0].startMatch()).ok)
+  await Promise.all(stores.map(s => until(s, 'drawing starts', x => x.room?.phase === 'DRAWING')))
+  await solve(stores.at(-1)!, 1)
+  return code
+}
+
+const stroke = { tool: 'pen', width: 10, color: '#111827', points: [50, 100, 200, 100] } as const
+
+test('live strokes cross server instances only while someone over there watches', options, async t => {
+  const url = await redisUrl(t)
+  const shared = prefix()
+  const a = await startServer(t, url, shared)
+  const b = await startServer(t, url, shared)
+  const [drawer, neighbour, watcher] = [player(t, a.address), player(t, a.address), player(t, b.address)]
+  const spy = await createClient({ url }).connect()
+  cleanup(t, () => spy.destroy())
+  const live: string[] = []
+  const listener = await spy.duplicate().connect()
+  cleanup(t, () => listener.destroy())
+  await listener.subscribe(`${shared}:live`, message => void live.push(message))
+
+  const code = await watchableRound([drawer, neighbour, watcher])
+  const playerId = drawer.getSnapshot().playerId!
+  const draw = async (y: number) => {
+    // Longer than the server's limit between two batches.
+    await new Promise(resolve => setTimeout(resolve, 300))
+    return drawer.shareDrawing({ round: 1, strokes: [{ ...stroke, points: [50, y, 200, y] }] })
+  }
+  const sees = (store: RoomStore, y: number) =>
+    until(store, `line ${y} arrives`, s => s.liveDrawing?.strokes[0]?.points[1] === y)
+
+  assert.equal((await draw(1)).ok, false, 'nobody watches')
+  assert.ok((await watcher.watchPlayer({ round: 1, playerId })).ok)
+  await until(drawer, 'the drawer hears about it', s => s.watched)
+  assert.ok((await draw(2)).ok)
+  assert.deepEqual((await sees(watcher, 2)).liveDrawing, { round: 1, playerId, strokes: [{ ...stroke, points: [50, 2, 200, 2] }] })
+  assert.equal(live.length, 1)
+  assert.deepEqual(
+    (await spy.keys(`${shared}:*`)).filter(key => !key.includes(':alive:')),
+    [`${shared}:room:${code}`],
+    'no drawing is stored'
+  )
+  assert.ok(!(await spy.hGet(`${shared}:room:${code}`, 'room'))!.includes('#111827'), 'nor saved with the room')
+
+  // A watcher on the drawer's own instance costs no message.
+  await solve(neighbour, 1)
+  assert.ok((await neighbour.watchPlayer({ round: 1, playerId })).ok)
+  watcher.dispose()
+  await until(drawer, 'the far watcher is gone', s => s.room?.players.filter(p => p.connected).length === 2)
+  assert.ok((await draw(3)).ok)
+  await sees(neighbour, 3)
+  assert.equal(live.length, 1)
+
+  // The drawer stays watched when they come back on another instance.
+  const session = drawer.getSnapshot().storedSession!
+  const back = player(t, b.address)
+  assert.ok((await back.reconnect(session)).ok)
+  await until(back, 'the drawer is told again', s => s.watched)
+  assert.ok((await back.shareDrawing({ round: 1, strokes: [{ ...stroke, points: [4, 4] }] })).ok)
+  await sees(neighbour, 4)
+  assert.equal(live.length, 2)
+})
+
+test('a drawer stops sharing when the server instance of their only watcher crashes', options, async t => {
+  const url = await redisUrl(t)
+  const shared = prefix()
+  const a = await startServer(t, url, shared)
+  const app = JSON.stringify(new URL('../apps/server/src/app.ts', import.meta.url).href)
+  const redis = JSON.stringify({ url, prefix: shared })
+  const script = `const { createApp } = await import(${app})
+    console.log(await createApp({ redis: ${redis} }).listen({ port: 0, host: '127.0.0.1' }))`
+  const b = spawn(process.execPath, ['--input-type=module', '-e', script])
+  cleanup(t, () => b.kill('SIGKILL'))
+  const [address] = await once(b.stdout, 'data')
+
+  const [drawer, watcher] = [player(t, a.address), player(t, String(address).trim())]
+  const code = await watchableRound([drawer, watcher])
+  assert.ok((await watcher.watchPlayer({ round: 1, playerId: drawer.getSnapshot().playerId! })).ok)
+  await until(drawer, 'the drawer hears about it', s => s.watched)
+
+  b.kill('SIGKILL')
+  await once(b, 'exit')
+  // Its sign of life would take 45 seconds to run out.
+  const admin = await createClient({ url }).connect()
+  cleanup(t, () => admin.destroy())
+  const room = JSON.parse((await admin.hGet(`${shared}:room:${code}`, 'room'))!)
+  await admin.del(`${shared}:alive:${room.players[1].socketId.split('/')[0]}`)
+  await until(drawer, 'the drawer is told to stop', s => s.watched === null && s.room?.phase === 'DRAWING', 25_000)
+})
+
 test('players resume with fresh state when an instance may have missed updates', options, async t => {
   if (process.env.REDIS_URL && !process.env.CI) return t.skip('would disconnect other users of this Redis')
   const url = await redisUrl(t)
