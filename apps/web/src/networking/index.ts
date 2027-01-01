@@ -25,6 +25,7 @@ export {
   useWordSelection,
   type RoomProviderProps,
 } from './hooks.ts'
+export { useShareDrawing, useWatchedDrawing } from './spectating.ts'
 export {
   SyncedInferenceDriver,
   useDrawingInference,

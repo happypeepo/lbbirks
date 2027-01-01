@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { createClient } from 'redis'
-import type { AckResult, RoomSessionAck } from '../../../packages/shared/protocol.ts'
+import type { AckResult, DrawingLiveEvent, RoomSessionAck } from '../../../packages/shared/protocol.ts'
 import type { PublicRoomState } from '../../../packages/shared/state.ts'
 import type { Clock } from './clock.ts'
 import { MultiplayerEngine, type EngineHooks, type EngineOptions, type RoomSnapshot } from './engine.ts'
-import type { RoomAction, Rooms } from './rooms.ts'
+import type { DeliverDrawing, RoomAction, Rooms } from './rooms.ts'
 
 const ROOM_TTL_MS = 2 * 60 * 60_000
 const HEARTBEAT_MS = 15_000
@@ -70,6 +70,8 @@ export class RedisRooms implements Rooms {
   private readonly hooks: EngineHooks
   private readonly prefix: string
   private readonly channel: string
+  private readonly liveChannel: string
+  private readonly deliver: DeliverDrawing
   private readonly redis
   private readonly subscriber
   /** Sockets on this instance, with the room revision at which each one entered. */
@@ -80,12 +82,20 @@ export class RedisRooms implements Rooms {
   private closed = false
 
   /** `onMissedUpdates` runs when announcements may have been lost and every player must resume. */
-  constructor(url: string, options: EngineOptions, prefix: string, onMissedUpdates: () => void) {
+  constructor(
+    url: string,
+    options: EngineOptions,
+    prefix: string,
+    deliver: DeliverDrawing,
+    onMissedUpdates: () => void
+  ) {
     const { hooks, ...rest } = options
     this.options = rest
     this.hooks = hooks ?? {}
     this.prefix = prefix
     this.channel = `${prefix}:rooms`
+    this.liveChannel = `${prefix}:live`
+    this.deliver = deliver
     this.redis = createClient({ url })
     this.subscriber = this.redis.duplicate()
     for (const client of [this.redis, this.subscriber]) {
@@ -102,6 +112,10 @@ export class RedisRooms implements Rooms {
     await Promise.all([this.redis.connect(), this.subscriber.connect()])
     // shortcut: every instance hears every room, split into one channel per room past a few hundred live rooms
     await this.subscriber.subscribe(this.channel, message => this.receive(JSON.parse(message)))
+    await this.subscriber.subscribe(this.liveChannel, message => {
+      const { socketIds, drawing } = JSON.parse(message)
+      this.deliverHere(socketIds, drawing)
+    })
     this.heartbeat = setInterval(() => {
       if (this.bindings.size) void this.beat().catch(logFailure)
     }, HEARTBEAT_MS)
@@ -148,6 +162,17 @@ export class RedisRooms implements Rooms {
     if (!code) return
     this.bindings.delete(socketId)
     await this.transact(code, engine => engine.handleDisconnect(this.globalId(socketId)))
+  }
+
+  async relayDrawing(socketIds: string[], drawing: DrawingLiveEvent) {
+    this.deliverHere(socketIds, drawing)
+    const elsewhere = socketIds.filter(id => !this.localId(id))
+    if (!elsewhere.length) return
+    await this.redis.publish(this.liveChannel, JSON.stringify({ socketIds: elsewhere, drawing }))
+  }
+
+  private deliverHere(socketIds: string[], drawing: DrawingLiveEvent) {
+    this.deliver(socketIds.flatMap(id => this.localId(id) ?? []), drawing)
   }
 
   roomCodeOf(socketId: string) {
@@ -215,6 +240,7 @@ export class RedisRooms implements Rooms {
           onPlayerSolved: record('onPlayerSolved'),
           onRoomClosed: record('onRoomClosed'),
           onSocketDetached: record('onSocketDetached'),
+          onAudience: record('onAudience'),
         },
       })
       if (before) engine.importRoom({ ...before, rev: before.rev + 1 })
@@ -257,7 +283,7 @@ export class RedisRooms implements Rooms {
 
   private receive({ code, rev, nextAt, events }: Announcement) {
     for (const [name, ...args] of events) {
-      if (name === 'onPlayerPrivate' || name === 'onSocketDetached') {
+      if (name === 'onPlayerPrivate' || name === 'onSocketDetached' || name === 'onAudience') {
         const socketId = this.localId(args[0] as string)
         if (!socketId) continue
         if (name === 'onSocketDetached') {

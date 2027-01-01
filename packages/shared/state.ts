@@ -83,6 +83,11 @@ export type PublicPlayerState = {
   solvedCount: number
 }
 
+/** During a drawing round, players who are done can watch the ones this holds for. */
+export function isStillDrawing(player: Pick<PublicPlayerState, 'connected' | 'solved' | 'eliminated'>): boolean {
+  return player.connected && !player.solved && !player.eliminated
+}
+
 export type RoundPlayerSummary = {
   playerId: string
   name: string

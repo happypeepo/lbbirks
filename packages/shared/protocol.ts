@@ -8,6 +8,7 @@ import {
   type PrivatePlayerState,
   type PublicRoomState,
 } from './state.ts'
+import { validateStrokes, type SharedStroke } from './strokes.ts'
 
 /** Vercel serves `api/socket-io.ts` here, so every environment uses the same path. */
 export const SOCKET_PATH = '/api/socket-io/socket.io'
@@ -34,6 +35,7 @@ export type ErrorCode =
   | 'INVALID_RECONNECT'
   | 'SKIP_COOLDOWN'
   | 'PLAYER_ELIMINATED'
+  | 'RATE_LIMITED'
   | 'SERVER_UNAVAILABLE'
 
 export type AckErr = { ok: false; code: ErrorCode; message: string }
@@ -90,6 +92,16 @@ export type ClockSyncPayload = {
   clientSentAt: number
 }
 
+export type DrawingWatchPayload = {
+  round: number
+  playerId: string
+}
+
+export type DrawingSharePayload = {
+  round: number
+  strokes: SharedStroke[]
+}
+
 export type RoomSessionAck = {
   room: PublicRoomState
   playerId: string
@@ -133,6 +145,19 @@ export type PlayerSolvedEvent = {
   solvedCount?: number
 }
 
+/** Tells a drawer to share their drawing (again, if it repeats: someone new is watching) or to stop. */
+export type DrawingWatchedEvent = {
+  round: number
+  watched: boolean
+}
+
+/** Everything on a watched player's board now. Never says which word it is. */
+export type DrawingLiveEvent = {
+  round: number
+  playerId: string
+  strokes: SharedStroke[]
+}
+
 export type RoomClosedEvent = {
   roomCode: string
   reason: 'empty' | 'expired' | 'shutdown'
@@ -149,6 +174,8 @@ export interface ServerToClientEvents {
   'player:private': (state: PrivatePlayerState) => void
   'round:playerSolved': (event: PlayerSolvedEvent) => void
   'room:closed': (event: RoomClosedEvent) => void
+  'drawing:watched': (event: DrawingWatchedEvent) => void
+  'drawing:live': (event: DrawingLiveEvent) => void
 }
 
 export interface ClientToServerEvents {
@@ -163,6 +190,8 @@ export interface ClientToServerEvents {
   'word:select': (payload: WordSelectPayload, ack?: (res: AckResult<WordSelectAck>) => void) => void
   'word:skip': (payload: WordSkipPayload, ack?: (res: AckResult<WordSkipAck>) => void) => void
   'guess:submit': (payload: GuessSubmitPayload, ack?: (res: AckResult<GuessSubmitAck>) => void) => void
+  'drawing:watch': (payload: DrawingWatchPayload, ack?: (res: AckResult) => void) => void
+  'drawing:share': (payload: DrawingSharePayload, ack?: (res: AckResult) => void) => void
   'match:rematch': (ack?: (res: AckResult<RoomStateAck>) => void) => void
   'clock:sync': (payload: ClockSyncPayload, ack?: (res: AckResult<ClockSyncAck>) => void) => void
 }
@@ -355,6 +384,32 @@ export function validateGuessSubmit(payload: unknown): ValidationResult<GuessSub
     return { ok: false, message: 'confidence must be a finite number between 0 and 1' }
   }
   return { ok: true, value: { round, tick, categoryId, confidence } }
+}
+
+export function validateDrawingWatch(payload: unknown): ValidationResult<DrawingWatchPayload> {
+  if (!isPlainRecord(payload, 2) || !hasOnlyKeys(payload, ['round', 'playerId'])) {
+    return { ok: false, message: 'Invalid drawing:watch payload' }
+  }
+  const { round } = payload
+  if (typeof round !== 'number' || !Number.isInteger(round) || round < 1) {
+    return { ok: false, message: 'round must be a positive integer' }
+  }
+  const playerId = parseToken(payload.playerId, 'playerId')
+  if (!playerId.ok) return playerId
+  return { ok: true, value: { round, playerId: playerId.value } }
+}
+
+export function validateDrawingShare(payload: unknown): ValidationResult<DrawingSharePayload> {
+  if (!isPlainRecord(payload, 2) || !hasOnlyKeys(payload, ['round', 'strokes'])) {
+    return { ok: false, message: 'Invalid drawing:share payload' }
+  }
+  const { round } = payload
+  if (typeof round !== 'number' || !Number.isInteger(round) || round < 1) {
+    return { ok: false, message: 'round must be a positive integer' }
+  }
+  const strokes = validateStrokes(payload.strokes)
+  if (!strokes.ok) return strokes
+  return { ok: true, value: { round, strokes: strokes.value } }
 }
 
 export function validateClockSync(payload: unknown): ValidationResult<ClockSyncPayload> {

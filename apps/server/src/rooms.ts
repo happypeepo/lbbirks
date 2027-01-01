@@ -1,9 +1,12 @@
-import type { AckResult, ClockSyncAck, RoomSessionAck } from '../../../packages/shared/protocol.ts'
+import type { AckResult, ClockSyncAck, DrawingLiveEvent, RoomSessionAck } from '../../../packages/shared/protocol.ts'
 import type { PublicRoomState } from '../../../packages/shared/state.ts'
 import { MultiplayerEngine, type EngineOptions } from './engine.ts'
 
 /** Runs one player action. `id` is how the engine knows the socket, which can differ from `socket.id`. */
 export type RoomAction<T extends object> = (engine: MultiplayerEngine, id: string) => AckResult<T>
+
+/** Hands a live drawing to sockets connected to this process. */
+export type DeliverDrawing = (socketIds: string[], drawing: DrawingLiveEvent) => void
 
 export interface Rooms {
   /** Act in the room the socket is already in. */
@@ -15,6 +18,8 @@ export interface Rooms {
     action: RoomAction<RoomSessionAck>
   ): Promise<AckResult<RoomSessionAck>>
   disconnect(socketId: string): Promise<void>
+  /** Passes a live drawing on without storing it. Sockets go by the ids the engine knows. */
+  relayDrawing(socketIds: string[], drawing: DrawingLiveEvent): Promise<void>
   roomCodeOf(socketId: string): string | null
   roomState(code: string): Promise<PublicRoomState | null>
   clockSync(clientSentAt: number): AckResult<ClockSyncAck>
@@ -25,9 +30,11 @@ export interface Rooms {
 /** Rooms in this process's memory: one server, nothing to install. */
 export class LocalRooms implements Rooms {
   private readonly engine: MultiplayerEngine
+  private readonly deliver: DeliverDrawing
 
-  constructor(options: EngineOptions) {
+  constructor(options: EngineOptions, deliver: DeliverDrawing) {
     this.engine = new MultiplayerEngine(options)
+    this.deliver = deliver
   }
 
   async act<T extends object>(socketId: string, action: RoomAction<T>) {
@@ -40,6 +47,10 @@ export class LocalRooms implements Rooms {
 
   async disconnect(socketId: string) {
     this.engine.handleDisconnect(socketId)
+  }
+
+  async relayDrawing(socketIds: string[], drawing: DrawingLiveEvent) {
+    this.deliver(socketIds, drawing)
   }
 
   roomCodeOf(socketId: string) {
