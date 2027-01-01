@@ -2,6 +2,9 @@ import { test, expect, type Browser, type Page, type TestInfo } from '@playwrigh
 
 const SHOTS = process.env.LIVE_GAME_SHOTS
 
+// Two model loads and nine viewport changes can exceed the default 30s on mobile WebKit.
+test.setTimeout(60_000)
+
 async function openPlayer(browser: Browser, info: TestInfo, path = '/play/'): Promise<Page> {
   const { baseURL, viewport, hasTouch, isMobile, deviceScaleFactor, userAgent } = info.project.use
   const context = await browser.newContext({ baseURL, viewport, hasTouch, isMobile, deviceScaleFactor, userAgent })
@@ -26,9 +29,14 @@ async function createRoom(page: Page, name: string): Promise<string> {
 }
 
 async function joinInvite(page: Page, name: string) {
-  await page.getByLabel('Player name').fill(name)
-  await page.getByRole('button', { name: 'Join room' }).click()
-  await expect(page.getByTestId('room-code')).toBeVisible()
+  const player = page.getByLabel('Player name')
+  const code = await page.getByLabel('Room code').inputValue()
+  await player.fill(name)
+  await expect(player).toHaveValue(name.slice(0, 22))
+  await page.getByRole('button', { name: 'Join room', exact: true }).click()
+  const lobby = page.getByTestId('room-code')
+  await expect(lobby).toBeVisible({ timeout: 10_000 })
+  await expect(lobby).toHaveText(code)
 }
 
 test('friends play a full One Stroke match from an invite link, through a refresh, to a rematch', async ({ browser }, info) => {
