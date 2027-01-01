@@ -1,40 +1,12 @@
+import { AvatarPicker, clickSound, Countdown } from './Controls'
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Critter, Icon, Logo, palette, type Look } from './Art'
+import { Critter, Icon, Logo, type Look } from './Art'
 import { Surface } from '../canvas/Surface'
 import { categories, type Drawing } from '../../../../packages/shared/game.ts'
 import './style.css'
 
 type Screen = 'home' | 'join' | 'room' | 'choose' | 'draw' | 'result'
-let sound: AudioContext | undefined
-function clickSound() {
-  try {
-    sound ??= new AudioContext()
-    const osc = sound.createOscillator(), volume = sound.createGain(), t = sound.currentTime
-    osc.frequency.setValueAtTime(450,t)
-    osc.frequency.exponentialRampToValueAtTime(840,t+.075)
-    volume.gain.setValueAtTime(.038,t)
-    volume.gain.exponentialRampToValueAtTime(.0001,t+.095)
-    osc.connect(volume).connect(sound.destination)
-    osc.start()
-    osc.stop(t+.1)
-  } catch { /* Audio output may be unavailable in embedded previews. */ }
-}
-function Countdown({seconds, onEnd}:{seconds:number; onEnd:()=>void}) {
-  const end = useRef(onEnd)
-  end.current = onEnd
-  const [remaining,set] = useState(seconds)
-  useEffect(()=>{
-    const deadline = Date.now()+seconds*1000
-    const timer = setInterval(()=>{
-      const left = Math.max(0,Math.ceil((deadline-Date.now())/1000))
-      set(left)
-      if(!left){ clearInterval(timer);end.current() }
-    },150)
-    return ()=>clearInterval(timer)
-  },[seconds])
-  return <span className="clock" role="timer">{remaining}s</span>
-}
 function App() {
   const [name,setName]=useState('')
   const player=name.trim() || 'Doodlebug'
@@ -49,13 +21,6 @@ function App() {
   const [expanded,expand]=useState(false)
   const pen=useRef<Drawing>(null)
   const help=useRef<HTMLDialogElement>(null)
-  const counts=[4,3,palette.length]
-  const arrows=(dir:number)=><div className="arrows">{['hat','face','color'].map((item,i)=>
-    <button key={item} aria-label={(dir===1?'Next ':'Previous ')+item} onClick={()=>{
-      const next:Look=[...look]
-      next[i]=(next[i]+dir+counts[i])%counts[i]
-      setLook(next)
-    }}><Icon name={dir===1?'right':'left'}/></button>)}</div>
   function choose(){
     const pool=new Set<string>()
     while(pool.size<3)pool.add(categories[Math.floor(Math.random()*categories.length)])
@@ -92,10 +57,7 @@ function App() {
       {!drawing && <Logo/>}
       {screen==='home' && <section className="panel setup" aria-label="Customize your player">
         <label className="field"><Icon name="pencil"/><input aria-label="Player name" maxLength={22} placeholder="Enter your name" value={name} onChange={e=>setName(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')choose()}}/></label>
-        <div className="picker">
-          {arrows(-1)}<Critter look={look}/>{arrows(1)}
-          <button aria-label="Randomize avatar" className="dice" onClick={()=>setLook(look.map((v,i)=>(v+1+Math.floor(Math.random()*(counts[i]-1)))%counts[i]) as Look)}><Icon name="dice"/></button>
-        </div>
+        <AvatarPicker look={look} setLook={setLook} />
         <button className="key green play" onClick={choose}><Icon name="play"/>Play!</button>
         <div className="row">
           <button className="key blue" onClick={()=>{setCode(Math.random().toString(36).slice(2,6).toUpperCase());go('room')}}><Icon name="people"/>Create room</button>

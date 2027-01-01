@@ -2,6 +2,7 @@ import Fastify from 'fastify'
 import { Server, type Socket } from 'socket.io'
 import { categories, tickMs } from '../../../packages/shared/game.ts'
 import {
+  SOCKET_PATH,
   validateClockSync,
   validateGuessSubmit,
   validatePlayerSetModelReady,
@@ -17,11 +18,15 @@ import {
   type RoomSessionAck,
   type ServerToClientEvents,
 } from '../../../packages/shared/protocol.ts'
-import { MultiplayerEngine, type EngineOptions } from './engine.ts'
+import type { EngineOptions } from './engine.ts'
+import { RedisRooms } from './redisRooms.ts'
+import { LocalRooms, type RoomAction, type Rooms } from './rooms.ts'
 
 export type AppOptions = {
   engine?: Omit<EngineOptions, 'hooks'>
   corsOrigin?: string | string[] | boolean
+  /** Share rooms between server instances; omitted means rooms live in this process. */
+  redis?: { url: string; prefix: string }
 }
 
 const MAX_HTTP_BUFFER_BYTES = 16 * 1024
@@ -38,17 +43,23 @@ function parseCorsOrigin(raw: string | undefined): string | string[] | undefined
   return origins.length === 1 ? origins[0] : origins
 }
 
-function reply<T extends object>(
-  ack: ((res: AckResult<T>) => void) | undefined,
-  result: AckResult<T>
-): void {
+type Ack<T extends object> = ((res: AckResult<T>) => void) | undefined
+
+function reply<T extends object>(ack: Ack<T>, result: AckResult<T>): void {
   if (typeof ack === 'function') ack(result)
+}
+
+function logFailure(error: unknown) {
+  console.error('Rooms:', error instanceof Error ? error.message : error)
 }
 
 export function createApp(options: AppOptions = {}) {
   const app = Fastify()
   const corsOrigin = options.corsOrigin ?? parseCorsOrigin(process.env.CORS_ORIGIN)
   const io = new Server<ClientToServerEvents, ServerToClientEvents>(app.server, {
+    path: SOCKET_PATH,
+    // Long-polling needs every request to reach the same instance, which Vercel does not promise.
+    transports: ['websocket'],
     serveClient: false,
     // Keep wire payloads tiny (no image/canvas blobs ever) and mobile NAT/handoff friendly.
     maxHttpBufferSize: MAX_HTTP_BUFFER_BYTES,
@@ -58,7 +69,7 @@ export function createApp(options: AppOptions = {}) {
   })
   const config = { categories: categories.length, tickMs }
 
-  const engine = new MultiplayerEngine({
+  const engineOptions: EngineOptions = {
     ...options.engine,
     hooks: {
       onRoomState: room => {
@@ -78,7 +89,13 @@ export function createApp(options: AppOptions = {}) {
         io.sockets.sockets.get(socketId)?.leave(roomCode)
       },
     },
-  })
+  }
+  const rooms: Rooms = options.redis
+    ? new RedisRooms(options.redis.url, engineOptions, options.redis.prefix, () => {
+        // Dropping the transport makes each client reconnect and resume with fresh state.
+        for (const socket of io.sockets.sockets.values()) socket.conn.close()
+      })
+    : new LocalRooms(engineOptions)
 
   async function attachSocketToRoom(
     socket: Socket<ClientToServerEvents, ServerToClientEvents>,
@@ -86,8 +103,8 @@ export function createApp(options: AppOptions = {}) {
   ): Promise<AckResult<RoomSessionAck>> {
     if (!res.ok || socket.rooms.has(res.room.code)) return res
     await socket.join(res.room.code)
-    if (engine.getSocketRoomCode(socket.id) === res.room.code) {
-      const latest = engine.getRoomState(res.room.code)
+    if (rooms.roomCodeOf(socket.id) === res.room.code) {
+      const latest = await rooms.roomState(res.room.code)
       if (latest) {
         socket.emit('room:state', latest)
         // Return the post-join snapshot so concurrent joins cannot revert client state via a stale ack.
@@ -104,43 +121,68 @@ export function createApp(options: AppOptions = {}) {
   io.on('connection', socket => {
     socket.emit('config', config)
 
-    socket.on('room:create', async (raw, ack) => {
+    // Rooms answer asynchronously; a player's own actions must still take effect in the order sent.
+    let last: Promise<unknown> = Promise.resolve()
+    function inOrder<T>(work: () => Promise<T>): Promise<T> {
+      const next = last.then(work)
+      last = next.catch(() => {})
+      return next
+    }
+    function answer<T extends object>(
+      ack: Ack<T>,
+      work: () => Promise<AckResult<T>>
+    ) {
+      inOrder(work).then(
+        res => reply(ack, res),
+        error => {
+          logFailure(error)
+          reply(ack, {
+            ok: false,
+            code: 'SERVER_UNAVAILABLE',
+            message: 'The game server is having trouble. Try again.',
+          })
+        }
+      )
+    }
+    const act = <T extends object>(ack: Ack<T>, action: RoomAction<T>) =>
+      answer(ack, () => rooms.act(socket.id, action))
+    const enter = (
+      ack: Ack<RoomSessionAck>,
+      code: string | null,
+      action: RoomAction<RoomSessionAck>
+    ) => answer(ack, async () => attachSocketToRoom(socket, await rooms.enter(socket.id, code, action)))
+
+    socket.on('room:create', (raw, ack) => {
       const parsed = validateRoomCreate(raw)
       if (!parsed.ok) {
         reply(ack, { ok: false, code: 'INVALID_PAYLOAD', message: parsed.message })
         return
       }
-      const res = engine.createRoom(socket.id, parsed.value.name, parsed.value.settings)
-      reply(ack, await attachSocketToRoom(socket, res))
+      enter(ack, null, (engine, id) => engine.createRoom(id, parsed.value.name, parsed.value.settings, parsed.value.look))
     })
 
-    socket.on('room:join', async (raw, ack) => {
+    socket.on('room:join', (raw, ack) => {
       const parsed = validateRoomJoin(raw)
       if (!parsed.ok) {
         reply(ack, { ok: false, code: 'INVALID_PAYLOAD', message: parsed.message })
         return
       }
-      const res = engine.joinRoom(socket.id, parsed.value.code, parsed.value.name)
-      reply(ack, await attachSocketToRoom(socket, res))
+      const { code, name } = parsed.value
+      enter(ack, code, (engine, id) => engine.joinRoom(id, code, name, parsed.value.look))
     })
 
-    socket.on('room:reconnect', async (raw, ack) => {
+    socket.on('room:reconnect', (raw, ack) => {
       const parsed = validateRoomReconnect(raw)
       if (!parsed.ok) {
         reply(ack, { ok: false, code: 'INVALID_PAYLOAD', message: parsed.message })
         return
       }
-      const res = engine.reconnectPlayer(
-        socket.id,
-        parsed.value.code,
-        parsed.value.playerId,
-        parsed.value.reconnectToken
-      )
-      reply(ack, await attachSocketToRoom(socket, res))
+      const { code, playerId, reconnectToken } = parsed.value
+      enter(ack, code, (engine, id) => engine.reconnectPlayer(id, code, playerId, reconnectToken))
     })
 
     socket.on('room:leave', ack => {
-      reply(ack, engine.leaveRoom(socket.id))
+      act(ack, (engine, id) => engine.leaveRoom(id))
     })
 
     socket.on('room:updateSettings', (raw, ack) => {
@@ -149,7 +191,7 @@ export function createApp(options: AppOptions = {}) {
         reply(ack, { ok: false, code: 'INVALID_PAYLOAD', message: parsed.message })
         return
       }
-      reply(ack, engine.updateSettings(socket.id, parsed.value.settings))
+      act(ack, (engine, id) => engine.updateSettings(id, parsed.value.settings))
     })
 
     socket.on('player:setReady', (raw, ack) => {
@@ -158,7 +200,7 @@ export function createApp(options: AppOptions = {}) {
         reply(ack, { ok: false, code: 'INVALID_PAYLOAD', message: parsed.message })
         return
       }
-      reply(ack, engine.setReady(socket.id, parsed.value.ready))
+      act(ack, (engine, id) => engine.setReady(id, parsed.value.ready))
     })
 
     socket.on('player:setModelReady', (raw, ack) => {
@@ -167,11 +209,11 @@ export function createApp(options: AppOptions = {}) {
         reply(ack, { ok: false, code: 'INVALID_PAYLOAD', message: parsed.message })
         return
       }
-      reply(ack, engine.setModelReady(socket.id, parsed.value.modelReady))
+      act(ack, (engine, id) => engine.setModelReady(id, parsed.value.modelReady))
     })
 
     socket.on('match:start', ack => {
-      reply(ack, engine.startMatch(socket.id))
+      act(ack, (engine, id) => engine.startMatch(id))
     })
 
     socket.on('word:select', (raw, ack) => {
@@ -180,7 +222,7 @@ export function createApp(options: AppOptions = {}) {
         reply(ack, { ok: false, code: 'INVALID_PAYLOAD', message: parsed.message })
         return
       }
-      reply(ack, engine.selectWord(socket.id, parsed.value))
+      act(ack, (engine, id) => engine.selectWord(id, parsed.value))
     })
 
     socket.on('word:skip', (raw, ack) => {
@@ -189,7 +231,7 @@ export function createApp(options: AppOptions = {}) {
         reply(ack, { ok: false, code: 'INVALID_PAYLOAD', message: parsed.message })
         return
       }
-      reply(ack, engine.skipWord(socket.id, parsed.value))
+      act(ack, (engine, id) => engine.skipWord(id, parsed.value))
     })
 
     socket.on('guess:submit', (raw, ack) => {
@@ -198,11 +240,11 @@ export function createApp(options: AppOptions = {}) {
         reply(ack, { ok: false, code: 'INVALID_PAYLOAD', message: parsed.message })
         return
       }
-      reply(ack, engine.submitGuess(socket.id, parsed.value))
+      act(ack, (engine, id) => engine.submitGuess(id, parsed.value))
     })
 
     socket.on('match:rematch', ack => {
-      reply(ack, engine.rematch(socket.id))
+      act(ack, (engine, id) => engine.rematch(id))
     })
 
     socket.on('clock:sync', (raw, ack) => {
@@ -211,19 +253,20 @@ export function createApp(options: AppOptions = {}) {
         reply(ack, { ok: false, code: 'INVALID_PAYLOAD', message: parsed.message })
         return
       }
-      reply(ack, engine.clockSync(parsed.value.clientSentAt))
+      reply(ack, rooms.clockSync(parsed.value.clientSentAt))
     })
 
     socket.on('disconnect', () => {
-      engine.handleDisconnect(socket.id)
+      void inOrder(() => rooms.disconnect(socket.id)).catch(logFailure)
     })
   })
 
+  app.addHook('onReady', () => rooms.open())
   app.addHook('preClose', async () => {
     io.disconnectSockets(true)
   })
   app.addHook('onClose', async () => {
-    engine.dispose()
+    await rooms.close()
     await io.close()
   })
 

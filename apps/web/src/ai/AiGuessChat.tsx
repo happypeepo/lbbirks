@@ -74,8 +74,8 @@ export function AiGuessChat({
         ref={feedRef}
         className="aichat-feed"
         role="log"
-        aria-live="polite"
-        aria-relevant="additions text"
+        // Two entries a second would flood a screen reader. Parents announce changed guesses instead.
+        aria-live="off"
         aria-label={title}
         data-testid="ai-guess-chat-feed"
         onScroll={handleScroll}

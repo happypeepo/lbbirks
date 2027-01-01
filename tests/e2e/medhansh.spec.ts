@@ -47,7 +47,7 @@ async function drawAcrossCenter(page: Page): Promise<void> {
 }
 
 test('choosing a prompt opens a board with an AI guess action', async ({ page }) => {
-  await page.goto('/')
+  await page.goto('/preview/picker')
   await page.getByRole('button', { name: 'belt' }).click()
   await expect(page.getByRole('heading', { name: 'Draw belt' })).toBeVisible()
   await expect(page.getByTestId('model-status')).toContainText('Model: ready', { timeout: 30_000 })

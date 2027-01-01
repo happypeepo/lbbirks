@@ -1,3 +1,4 @@
+import type { Look } from '../../../packages/shared/avatar.ts'
 import { randomBytes } from 'node:crypto'
 import { categories, offers, tickMs, type Choice, type Offers } from '../../../packages/shared/game.ts'
 import { classicPoints, qualifiesForRound, sortLeaderboard } from '../../../packages/shared/scoring.ts'
@@ -50,6 +51,8 @@ export type EngineOptions = {
   futureSkewToleranceTicks?: number
   maxLatencyToleranceTicks?: number
   disconnectGraceMs?: number
+  /** Lobbies wait longer: sharing an invite sends a phone's browser to the background. */
+  lobbyGraceMs?: number
   emptyRoomTtlMs?: number
   skipCooldownMs?: number
   hooks?: EngineHooks
@@ -60,6 +63,7 @@ type InternalPlayer = {
   socketId: string | null
   reconnectToken: string
   name: string
+  look?: Look
   score: number
   connected: boolean
   left: boolean
@@ -78,11 +82,13 @@ type InternalPlayer = {
   solvedCount: number
   lastSkipAt: number | null
   lastAcceptedTick: number
+  disconnectAt: number | null
   disconnectTimer: TimerHandle | null
 }
 
 type InternalRoom = {
   code: string
+  rev: number
   phase: GamePhase
   hostId: string
   settings: MatchSettings
@@ -94,7 +100,20 @@ type InternalRoom = {
   usedCategoryIds: Set<number>
   roundSummary: RoundSummary | null
   phaseTimer: TimerHandle | null
+  emptyAt: number | null
   emptyTimer: TimerHandle | null
+}
+
+/** A room as plain JSON. Deadlines are absolute, so another process can carry on from here. */
+export type RoomSnapshot = Omit<
+  InternalRoom,
+  'players' | 'playersById' | 'usedCategoryIds' | 'phaseTimer' | 'emptyTimer'
+> & {
+  nextPlayerSeq: number
+  usedCategoryIds: number[]
+  players: (Omit<InternalPlayer, 'offeredCategoryIds' | 'disconnectTimer'> & {
+    offeredCategoryIds: number[]
+  })[]
 }
 
 type SocketBinding = {
@@ -125,6 +144,7 @@ export class MultiplayerEngine {
   private readonly futureSkewToleranceTicks: number
   private readonly maxLatencyToleranceTicks: number
   private readonly disconnectGraceMs: number
+  private readonly lobbyGraceMs: number
   private readonly emptyRoomTtlMs: number
   private readonly skipCooldownMs: number
   private readonly hooks: EngineHooks
@@ -140,6 +160,7 @@ export class MultiplayerEngine {
     this.futureSkewToleranceTicks = options.futureSkewToleranceTicks ?? 1
     this.maxLatencyToleranceTicks = options.maxLatencyToleranceTicks ?? 6
     this.disconnectGraceMs = options.disconnectGraceMs ?? 30_000
+    this.lobbyGraceMs = options.lobbyGraceMs ?? 300_000
     this.emptyRoomTtlMs = options.emptyRoomTtlMs ?? 60_000
     this.skipCooldownMs = options.skipCooldownMs ?? 2_000
     this.hooks = options.hooks ?? {}
@@ -158,6 +179,47 @@ export class MultiplayerEngine {
     return this.socketBindings.get(socketId)?.roomCode ?? null
   }
 
+  exportRooms(): RoomSnapshot[] {
+    return Array.from(this.rooms.values(), ({ playersById, phaseTimer, emptyTimer, ...room }) => ({
+      ...room,
+      nextPlayerSeq: this.nextPlayerSeq,
+      usedCategoryIds: [...room.usedCategoryIds],
+      players: room.players.map(({ disconnectTimer, ...player }) => ({
+        ...player,
+        offeredCategoryIds: [...player.offeredCategoryIds],
+      })),
+    }))
+  }
+
+  /** Restores a room and re-arms its deadlines; overdue ones fire on the clock's next turn. */
+  importRoom({ nextPlayerSeq, ...snapshot }: RoomSnapshot): void {
+    const players = snapshot.players.map(
+      (p): InternalPlayer => ({
+        ...p,
+        offeredCategoryIds: new Set(p.offeredCategoryIds),
+        disconnectTimer: null,
+      })
+    )
+    const room: InternalRoom = {
+      ...snapshot,
+      players,
+      playersById: new Map(players.map(p => [p.id, p])),
+      usedCategoryIds: new Set(snapshot.usedCategoryIds),
+      phaseTimer: null,
+      emptyTimer: null,
+    }
+    this.nextPlayerSeq = Math.max(this.nextPlayerSeq, nextPlayerSeq)
+    this.rooms.set(room.code, room)
+    for (const player of players) {
+      if (player.socketId) {
+        this.socketBindings.set(player.socketId, { roomCode: room.code, playerId: player.id })
+      }
+      this.armDisconnectTimer(room, player)
+    }
+    this.armPhaseTimer(room)
+    this.armEmptyTimer(room)
+  }
+
   clockSync(clientSentAt: number): AckResult<ClockSyncAck> {
     return { ok: true, serverTime: this.clock.now(), clientSentAt }
   }
@@ -165,7 +227,8 @@ export class MultiplayerEngine {
   createRoom(
     socketId: string,
     name: string,
-    partialSettings?: Partial<MatchSettings>
+    partialSettings?: Partial<MatchSettings>,
+    look?: Look
   ): AckResult<RoomSessionAck> {
     if (this.socketBindings.has(socketId)) {
       this.leaveRoom(socketId)
@@ -173,10 +236,11 @@ export class MultiplayerEngine {
 
     const code = this.generateUniqueRoomCode()
     const settings = mergeSettings(DEFAULT_MATCH_SETTINGS, partialSettings)
-    const player = this.createPlayer(socketId, name)
+    const player = this.createPlayer(socketId, name, look)
 
     const room: InternalRoom = {
       code,
+      rev: 0,
       phase: 'LOBBY',
       hostId: player.id,
       settings,
@@ -188,6 +252,7 @@ export class MultiplayerEngine {
       usedCategoryIds: new Set(),
       roundSummary: null,
       phaseTimer: null,
+      emptyAt: null,
       emptyTimer: null,
     }
 
@@ -206,7 +271,7 @@ export class MultiplayerEngine {
     }
   }
 
-  joinRoom(socketId: string, code: string, name: string): AckResult<RoomSessionAck> {
+  joinRoom(socketId: string, code: string, name: string, look?: Look): AckResult<RoomSessionAck> {
     const room = this.rooms.get(code)
     if (!room) return err('ROOM_NOT_FOUND', `Room ${code} does not exist`)
     if (room.phase !== 'LOBBY') {
@@ -222,7 +287,7 @@ export class MultiplayerEngine {
     }
 
     this.clearEmptyTimer(room)
-    const player = this.createPlayer(socketId, name)
+    const player = this.createPlayer(socketId, name, look)
     this.addPlayer(room, player)
     this.socketBindings.set(socketId, { roomCode: code, playerId: player.id })
 
@@ -304,7 +369,7 @@ export class MultiplayerEngine {
     player.socketId = null
     this.hooks.onSocketDetached?.(socketId, room.code)
 
-    if (room.phase === 'LOBBY' || room.phase === 'GAME_RESULTS') {
+    if (room.phase === 'LOBBY') {
       this.removePlayer(room, player.id)
     } else {
       player.connected = false
@@ -329,28 +394,9 @@ export class MultiplayerEngine {
     player.graceExpired = false
 
     this.clearDisconnectTimer(player)
-    player.disconnectTimer = this.clock.setTimeout(() => {
-      player.disconnectTimer = null
-      if (player.connected || !this.rooms.has(room.code)) return
-      if (room.phase === 'LOBBY') {
-        this.removePlayer(room, player.id)
-        if (room.players.length === 0) {
-          this.destroyRoom(room, 'empty')
-          return
-        }
-        this.ensureConnectedHost(room)
-        this.hooks.onRoomState?.(this.toPublicRoom(room))
-        return
-      }
-      player.graceExpired = true
-      if (room.phase === 'WORD_SELECTION' && this.allActiveSelected(room)) {
-        this.enterCountdown(room)
-        return
-      }
-      if (room.phase === 'DRAWING' && this.allActiveSolved(room)) {
-        this.finishRound(room, 'all_solved')
-      }
-    }, this.disconnectGraceMs)
+    const graceMs = room.phase === 'LOBBY' ? this.lobbyGraceMs : this.disconnectGraceMs
+    player.disconnectAt = this.clock.now() + graceMs
+    this.armDisconnectTimer(room, player)
 
     this.afterPlayerDeparture(room, /* explicitLeave */ false)
   }
@@ -720,14 +766,7 @@ export class MultiplayerEngine {
     room.phaseEndsAt = startAt
     this.hooks.onRoomState?.(this.toPublicRoom(room))
 
-    const expectedRound = room.round
-    room.phaseTimer = this.clock.setTimeout(() => {
-      room.phaseTimer = null
-      if (!this.rooms.has(room.code) || room.phase !== 'COUNTDOWN' || room.round !== expectedRound) {
-        return
-      }
-      this.enterDrawing(room)
-    }, room.settings.countdownMs)
+    this.armPhaseTimer(room)
   }
 
   private startNextRound(room: InternalRoom): void {
@@ -755,14 +794,7 @@ export class MultiplayerEngine {
       this.emitPrivate(room, player)
     }
 
-    const expectedRound = room.round
-    room.phaseTimer = this.clock.setTimeout(() => {
-      room.phaseTimer = null
-      if (!this.rooms.has(room.code) || room.phase !== 'WORD_SELECTION' || room.round !== expectedRound) {
-        return
-      }
-      this.enterCountdown(room)
-    }, room.settings.wordSelectionMs)
+    this.armPhaseTimer(room)
   }
 
   private enterCountdown(room: InternalRoom): void {
@@ -791,14 +823,7 @@ export class MultiplayerEngine {
     room.phaseEndsAt = startAt
     this.hooks.onRoomState?.(this.toPublicRoom(room))
 
-    const expectedRound = room.round
-    room.phaseTimer = this.clock.setTimeout(() => {
-      room.phaseTimer = null
-      if (!this.rooms.has(room.code) || room.phase !== 'COUNTDOWN' || room.round !== expectedRound) {
-        return
-      }
-      this.enterDrawing(room)
-    }, room.settings.countdownMs)
+    this.armPhaseTimer(room)
   }
 
   private enterDrawing(room: InternalRoom): void {
@@ -814,14 +839,7 @@ export class MultiplayerEngine {
 
     this.hooks.onRoomState?.(this.toPublicRoom(room))
 
-    const expectedRound = room.round
-    room.phaseTimer = this.clock.setTimeout(() => {
-      room.phaseTimer = null
-      if (!this.rooms.has(room.code) || room.phase !== 'DRAWING' || room.round !== expectedRound) {
-        return
-      }
-      this.finishRound(room, 'timeout')
-    }, Math.max(0, endsAt - now))
+    this.armPhaseTimer(room)
   }
 
   private applyBattleRoyaleElimination(room: InternalRoom): number {
@@ -897,20 +915,7 @@ export class MultiplayerEngine {
     room.phaseEndsAt = this.clock.now() + room.settings.roundResultsMs
     this.hooks.onRoomState?.(this.toPublicRoom(room))
 
-    const expectedRound = room.round
-    room.phaseTimer = this.clock.setTimeout(() => {
-      room.phaseTimer = null
-      if (!this.rooms.has(room.code) || room.phase !== 'ROUND_RESULTS' || room.round !== expectedRound) {
-        return
-      }
-      if (room.round < room.settings.roundCount) {
-        this.startNextRound(room)
-      } else {
-        room.phase = 'GAME_RESULTS'
-        room.phaseEndsAt = null
-        this.hooks.onRoomState?.(this.toPublicRoom(room))
-      }
-    }, room.settings.roundResultsMs)
+    this.armPhaseTimer(room)
   }
 
   private afterPlayerDeparture(room: InternalRoom, explicitLeave: boolean): void {
@@ -955,14 +960,11 @@ export class MultiplayerEngine {
   }
 
   private scheduleEmptyRoomExpiry(room: InternalRoom): void {
-    if (room.emptyTimer !== null) return
-    room.emptyTimer = this.clock.setTimeout(() => {
-      room.emptyTimer = null
-      if (!this.rooms.has(room.code)) return
-      if (room.players.every(p => !p.connected)) {
-        this.destroyRoom(room, 'expired')
-      }
-    }, this.emptyRoomTtlMs)
+    if (room.emptyAt !== null) return
+    // An empty lobby must outlive its players' seats, or the seats are worth nothing.
+    const ttlMs = room.phase === 'LOBBY' ? Math.max(this.lobbyGraceMs, this.emptyRoomTtlMs) : this.emptyRoomTtlMs
+    room.emptyAt = this.clock.now() + ttlMs
+    this.armEmptyTimer(room)
   }
 
   private destroyRoom(room: InternalRoom, reason: RoomClosedEvent['reason']): void {
@@ -1113,12 +1115,13 @@ export class MultiplayerEngine {
     for (const p of kept) room.playersById.set(p.id, p)
   }
 
-  private createPlayer(socketId: string, name: string): InternalPlayer {
+  private createPlayer(socketId: string, name: string, look?: Look): InternalPlayer {
     return {
       id: `p${this.nextPlayerSeq++}`,
       socketId,
       reconnectToken: this.tokenFactory(),
       name,
+      ...(look && { look }),
       score: 0,
       connected: true,
       left: false,
@@ -1137,6 +1140,7 @@ export class MultiplayerEngine {
       solvedCount: 0,
       lastSkipAt: null,
       lastAcceptedTick: 0,
+      disconnectAt: null,
       disconnectTimer: null,
     }
   }
@@ -1185,6 +1189,7 @@ export class MultiplayerEngine {
     const players: PublicPlayerState[] = room.players.map(p => ({
       id: p.id,
       name: p.name,
+      ...(p.look && { look: p.look }),
       score: p.score,
       connected: p.connected,
       ready: p.ready,
@@ -1203,6 +1208,7 @@ export class MultiplayerEngine {
 
     return {
       code: room.code,
+      rev: room.rev,
       phase: room.phase,
       hostId: room.hostId,
       settings: { ...room.settings },
@@ -1227,6 +1233,61 @@ export class MultiplayerEngine {
     }
   }
 
+  private armPhaseTimer(room: InternalRoom): void {
+    if (room.phaseEndsAt === null) return
+    room.phaseTimer = this.clock.setTimeout(() => {
+      room.phaseTimer = null
+      this.endPhase(room)
+    }, Math.max(0, room.phaseEndsAt - this.clock.now()))
+  }
+
+  private endPhase(room: InternalRoom): void {
+    if (room.phase === 'WORD_SELECTION') this.enterCountdown(room)
+    else if (room.phase === 'COUNTDOWN') this.enterDrawing(room)
+    else if (room.phase === 'DRAWING') this.finishRound(room, 'timeout')
+    else if (room.phase === 'ROUND_RESULTS') {
+      if (room.round < room.settings.roundCount) {
+        this.startNextRound(room)
+        return
+      }
+      room.phase = 'GAME_RESULTS'
+      room.phaseEndsAt = null
+      this.hooks.onRoomState?.(this.toPublicRoom(room))
+    }
+  }
+
+  private armEmptyTimer(room: InternalRoom): void {
+    if (room.emptyAt === null) return
+    room.emptyTimer = this.clock.setTimeout(() => {
+      this.clearEmptyTimer(room)
+      if (room.players.every(p => !p.connected)) this.destroyRoom(room, 'expired')
+    }, Math.max(0, room.emptyAt - this.clock.now()))
+  }
+
+  private armDisconnectTimer(room: InternalRoom, player: InternalPlayer): void {
+    if (player.disconnectAt === null) return
+    player.disconnectTimer = this.clock.setTimeout(() => {
+      this.clearDisconnectTimer(player)
+      if (player.connected) return
+      if (room.phase === 'LOBBY') {
+        this.removePlayer(room, player.id)
+        if (room.players.length === 0) {
+          this.destroyRoom(room, 'empty')
+          return
+        }
+        this.ensureConnectedHost(room)
+        this.hooks.onRoomState?.(this.toPublicRoom(room))
+        return
+      }
+      player.graceExpired = true
+      if (room.phase === 'WORD_SELECTION' && this.allActiveSelected(room)) {
+        this.enterCountdown(room)
+      } else if (room.phase === 'DRAWING' && this.allActiveSolved(room)) {
+        this.finishRound(room, 'all_solved')
+      }
+    }, Math.max(0, player.disconnectAt - this.clock.now()))
+  }
+
   private clearPhaseTimer(room: InternalRoom): void {
     if (room.phaseTimer !== null) {
       this.clock.clearTimeout(room.phaseTimer)
@@ -1235,6 +1296,7 @@ export class MultiplayerEngine {
   }
 
   private clearEmptyTimer(room: InternalRoom): void {
+    room.emptyAt = null
     if (room.emptyTimer !== null) {
       this.clock.clearTimeout(room.emptyTimer)
       room.emptyTimer = null
@@ -1242,6 +1304,7 @@ export class MultiplayerEngine {
   }
 
   private clearDisconnectTimer(player: InternalPlayer): void {
+    player.disconnectAt = null
     if (player.disconnectTimer !== null) {
       this.clock.clearTimeout(player.disconnectTimer)
       player.disconnectTimer = null

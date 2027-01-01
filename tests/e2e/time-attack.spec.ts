@@ -33,6 +33,9 @@ test('Time Attack deals a word without selection, and skipping swaps it and clea
     await host.getByTestId('skip-word-btn').click()
     await expect(target).not.toHaveText(first)
     await expect.poll(ink).toBe(false)
+    await expect(host.getByRole('button', { name: 'Undo' }), 'the last word’s ink cannot come back').toBeDisabled()
+    await host.keyboard.press('ControlOrMeta+z')
+    expect(await ink()).toBe(false)
 
     const second = (await target.textContent())!
     await host.getByTestId('skip-word-btn').click()

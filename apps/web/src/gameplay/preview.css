@@ -33,6 +33,7 @@
 }
 
 .gameplay-preview-controls {
+  box-sizing: border-box;
   width: min(100%, 52rem);
   margin: 0.65rem auto 0;
   padding: 0.65rem;

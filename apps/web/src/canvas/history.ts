@@ -1,11 +1,6 @@
-export type DrawingPoint = { x: number; y: number }
-export type StrokeTool = 'pen' | 'eraser'
-export type DrawingStroke = {
-  points: DrawingPoint[]
-  tool: StrokeTool
-  width: number
-  color: string
-}
+import type { DrawingStroke } from '../../../../packages/shared/strokes.ts'
+
+export type { DrawingPoint, DrawingStroke, StrokeTool } from '../../../../packages/shared/strokes.ts'
 
 type HistoryAction =
   | { type: 'stroke'; stroke: DrawingStroke }

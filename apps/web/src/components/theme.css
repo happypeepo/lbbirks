@@ -10,3 +10,35 @@ button:hover { background: #29236e }
 canvas { width: min(100%, 512px, calc(100dvh - 205px)); height: auto; touch-action: none;
   background: white; border-radius: 12px; outline: 2px solid; cursor: crosshair }
 footer { width: 100% }
+
+/* Offline component previews and telemetry use the game's native assets. */
+@font-face { font-family: Titan; src: url('../split/assets/titanone.woff2') }
+@font-face { font-family: Fredoka; src: url('../split/assets/fredoka.woff2'); font-weight: 300 700 }
+body {
+  --ink: #18213b; --paper: #fffcf0;
+  font: 500 1rem Fredoka, sans-serif; color: var(--ink);
+  background: #149fff url('../split/assets/meadow.webp') center / 100% 100% fixed no-repeat;
+}
+@media (orientation: portrait) { body { background-image: url('../split/assets/portrait.webp') } }
+main, .inf-root, .cm-page {
+  box-sizing: border-box; background: var(--paper); border: 3px solid var(--ink);
+  border-radius: 20px; box-shadow: 0 5px var(--ink); margin: 12px auto;
+}
+main { width: min(96vw, 32rem); padding: clamp(.5rem, 2vw, 1rem) }
+.lb-preview .lb-top { background: var(--paper) }
+h1, .cm-brand, .inf-title b, main > header > b { font-family: Titan, sans-serif; font-weight: normal }
+main .lb {
+  --lb-text: var(--ink); --lb-surface: #fff; --lb-border: var(--ink);
+  --lb-accent: #85ea4a; --lb-accent-hover: #a3f46e; --lb-on-accent: var(--ink);
+  --lb-highlight: #dcf5ff; --lb-muted: #424d65;
+}
+main footer button, main .lb .lb-btn, main .lb .lb-choice, .cm-page button, .inf-root button {
+  border: 2px solid var(--ink); box-shadow: 0 3px var(--ink);
+  font-weight: 600; color: var(--ink); background: #85ea4a;
+}
+main footer button:first-child, main .lb .lb-choice:nth-child(1), main .lb .lb-btn-alt { background: #ffcf48 }
+main .lb .lb-choice:nth-child(2), main .lb .lb-btn-ghost, .cm-page .cm-btn-secondary { background: #74d5ff }
+main .lb .lb-choice:disabled { background: var(--lb-disabled); box-shadow: none }
+main .lb :focus-visible, button:focus-visible { outline: 3px solid #d23f7c; outline-offset: 3px }
+main canvas { max-width: 100% }
+@media (max-height: 500px) { main { margin: 0 auto; padding-block: .3rem } }

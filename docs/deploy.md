@@ -1,0 +1,31 @@
+# Deploying to Vercel
+
+The web app is static files. Live rooms run in one Vercel Function, `api/socket-io.ts`, over WebSockets.
+Rooms live in Redis, because Vercel puts players of the same room on different server instances.
+
+## First deployment
+
+1. Import the GitHub repository in Vercel. `vercel.json` already holds every build setting.
+2. In the project, open **Storage**, add a Redis database (Upstash works) and connect it.
+   This must create a `REDIS_URL` variable. Without it the site loads, but rooms do not, and the function log says why.
+   Put the database in the same region as the function (Settings → Functions).
+3. Redeploy, then open `/play/` on two devices and play a round.
+
+Both `/` and `/play/` open the game. Verify that **Play!** starts solo practice without a room. The offline word-picker fixture is at `/preview/picker`.
+
+## Good to know
+
+- Vercel ends every connection after a few minutes (5 on the Hobby plan). The page reconnects by
+  itself and keeps the player's seat, word and score.
+- Previews and production keep their rooms apart, even on one database.
+- If an instance crashes, its missing players are marked offline within about a minute.
+- Protected previews ask visitors to sign in to Vercel, so friends can only join on a public deployment.
+
+## Running it locally
+
+`npm run server` keeps rooms in memory and needs no Redis. To run it the way production does:
+
+```sh
+redis-server --port 6380 &
+REDIS_URL=redis://127.0.0.1:6380 npm run server
+```

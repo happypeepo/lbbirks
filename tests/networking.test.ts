@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import type { Socket } from 'socket.io-client'
 import { createApp } from '../apps/server/src/app.ts'
 import { ClockSync } from '../apps/web/src/networking/clockSync.ts'
 import { RoomStore, type RoomStoreSnapshot, type StorageLike } from '../apps/web/src/networking/roomStore.ts'
@@ -559,4 +560,35 @@ test('SyncedInferenceDriver resubmits an unchanged drawing only after its guess 
   await driver.pollTick()
   assert.deepEqual(submitted, [1, 3], 'a rejected guess is retried once with a fresh tick')
   assert.equal(classifyCalls, 1, 'retry reuses cached scores')
+})
+
+test('RoomStore is not connected until its seat is back, and ignores room updates that arrive late', { timeout: 6_000 }, async t => {
+  const server = createApp()
+  const url = await server.listen({ port: 0, host: '127.0.0.1' })
+  const store = new RoomStore({ url, storage: null, syncIntervalMs: 0, syncBurstCount: 1 })
+  t.after(async () => {
+    store.dispose()
+    await server.close()
+  })
+  assert.ok((await store.createRoom('Ari')).ok)
+
+  const seatedWhenConnected: boolean[] = []
+  let dropped = false
+  store.subscribe(() => {
+    const { connection, room } = store.getSnapshot()
+    if (connection === 'reconnecting') dropped = true
+    if (dropped && connection === 'connected') seatedWhenConnected.push(room!.players[0].connected)
+  })
+  const { socket } = store as unknown as { socket: Socket }
+  socket.io.engine.close()
+  await waitForSnapshot(store, s => dropped && s.connection === 'connected')
+  // The server refuses this until the seat is back, which used to leave players on "Loading AI" forever.
+  assert.ok((await store.setModelReady(true)).ok)
+  assert.equal(seatedWhenConnected[0], true)
+
+  const room = { ...store.getSnapshot().room!, rev: 5 }
+  const deliver = (next: typeof room) => socket.listeners('room:state').forEach(fn => fn(next))
+  deliver(room)
+  deliver({ ...room, rev: 4, phase: 'DRAWING' })
+  assert.equal(store.getSnapshot().room!.phase, 'LOBBY')
 })

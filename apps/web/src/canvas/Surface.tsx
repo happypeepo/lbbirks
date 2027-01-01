@@ -9,12 +9,15 @@ import {
 } from 'react'
 import type { Drawing } from '../../../../packages/shared/game.ts'
 import { StrokeHistory, type DrawingPoint, type DrawingStroke, type StrokeTool } from './history.ts'
+import { paintStrokes, setStrokeStyle } from './paint.ts'
 import './surface.css'
 
 type SurfaceProps = {
   ref: Ref<Drawing>
   disabled?: boolean
   roundId?: number | string
+  /** False hides Undo and Redo, for rules that allow a single stroke. */
+  undoable?: boolean
   onInkChange?: () => void
 }
 
@@ -26,7 +29,7 @@ const colors = [
   { name: 'Burgundy', value: '#881337' },
 ] as const
 
-export function Surface({ ref, disabled = false, roundId, onInkChange }: SurfaceProps) {
+export function Surface({ ref, disabled = false, roundId, undoable = true, onInkChange }: SurfaceProps) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const history = useRef(new StrokeHistory())
   const activePointer = useRef<number | null>(null)
@@ -47,11 +50,7 @@ export function Surface({ ref, disabled = false, roundId, onInkChange }: Surface
   const renderHistory = useCallback(() => {
     const context = canvas.current?.getContext('2d')
     if (!context) return
-    context.clearRect(0, 0, 512, 512)
-    for (const stroke of history.current.visibleStrokes) {
-      paintStroke(context, stroke)
-    }
-    context.globalCompositeOperation = 'source-over'
+    paintStrokes(context, history.current.visibleStrokes)
   }, [])
 
   const finishStroke = useCallback(
@@ -88,6 +87,7 @@ export function Surface({ ref, disabled = false, roundId, onInkChange }: Surface
     ref,
     () => ({
       snapshot: () => canvas.current!.getContext('2d')!.getImageData(0, 0, 512, 512),
+      strokes: () => [...history.current.visibleStrokes, ...(activeStroke.current ? [activeStroke.current] : [])],
       clear: () => {
         if (activePointer.current !== null) finishStroke(activePointer.current, false)
         if (!history.current.clear()) return
@@ -118,7 +118,7 @@ export function Surface({ ref, disabled = false, roundId, onInkChange }: Surface
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
-      if (disabled) return
+      if (disabled || !undoable) return
       const target = event.target
       if (
         target instanceof HTMLElement &&
@@ -139,7 +139,7 @@ export function Surface({ ref, disabled = false, roundId, onInkChange }: Surface
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [disabled, historyState.canRedo, historyState.canUndo, redo, undo])
+  }, [disabled, historyState.canRedo, historyState.canUndo, redo, undo, undoable])
 
   function pointFromEvent(event: PointerEvent<HTMLCanvasElement>): DrawingPoint {
     const rect = event.currentTarget.getBoundingClientRect()
@@ -199,22 +199,26 @@ export function Surface({ ref, disabled = false, roundId, onInkChange }: Surface
   return (
     <div className="drawing-surface">
       <div className="drawing-toolbar" role="toolbar" aria-label="Drawing tools">
-        <button
-          type="button"
-          aria-label="Undo"
-          disabled={disabled || !historyState.canUndo}
-          onClick={undo}
-        >
-          Undo
-        </button>
-        <button
-          type="button"
-          aria-label="Redo"
-          disabled={disabled || !historyState.canRedo}
-          onClick={redo}
-        >
-          Redo
-        </button>
+        {undoable && (
+          <>
+            <button
+              type="button"
+              aria-label="Undo"
+              disabled={disabled || !historyState.canUndo}
+              onClick={undo}
+            >
+              Undo
+            </button>
+            <button
+              type="button"
+              aria-label="Redo"
+              disabled={disabled || !historyState.canRedo}
+              onClick={redo}
+            >
+              Redo
+            </button>
+          </>
+        )}
         <div className="drawing-tool-group" role="group" aria-label="Drawing tool">
           <button
             type="button"
@@ -278,29 +282,4 @@ export function Surface({ ref, disabled = false, roundId, onInkChange }: Surface
       />
     </div>
   )
-}
-
-function setStrokeStyle(context: CanvasRenderingContext2D, stroke: DrawingStroke) {
-  context.lineCap = 'round'
-  context.lineJoin = 'round'
-  context.lineWidth = stroke.width
-  context.globalCompositeOperation = stroke.tool === 'eraser' ? 'destination-out' : 'source-over'
-  context.fillStyle = stroke.color
-  context.strokeStyle = stroke.color
-}
-
-function paintStroke(context: CanvasRenderingContext2D, stroke: DrawingStroke) {
-  const [first, ...rest] = stroke.points
-  if (!first) return
-  setStrokeStyle(context, stroke)
-  if (rest.length === 0) {
-    context.beginPath()
-    context.arc(first.x, first.y, stroke.width / 2, 0, Math.PI * 2)
-    context.fill()
-    return
-  }
-  context.beginPath()
-  context.moveTo(first.x, first.y)
-  for (const point of rest) context.lineTo(point.x, point.y)
-  context.stroke()
 }

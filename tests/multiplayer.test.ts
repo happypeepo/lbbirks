@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { io, type Socket } from 'socket.io-client'
+import { SOCKET_PATH } from '../packages/shared/protocol.ts'
 import { createApp } from '../apps/server/src/app.ts'
 import { MultiplayerEngine } from '../apps/server/src/engine.ts'
 import type { Clock, TimerHandle } from '../apps/server/src/clock.ts'
@@ -647,6 +648,7 @@ test('Socket.IO integration: 8 concurrent clients, wire privacy, clock sync, rec
   const connectClient = async (): Promise<TypedClient> => {
     const socket: TypedClient = io(url, {
       forceNew: true,
+      path: SOCKET_PATH,
       transports: ['websocket'],
       autoConnect: false,
     })
@@ -799,6 +801,34 @@ test('Socket.IO integration: 8 concurrent clients, wire privacy, clock sync, rec
   if (rematchAck.ok) assert.equal(rematchAck.room.phase, 'LOBBY')
 })
 
+test('a lobby waits minutes for a host who left to share the invite, and keeps a winner who leaves the results', () => {
+  const clock = new FakeClock(300_000)
+  const engine = new MultiplayerEngine({ clock, rng: makeRng(7), tokenFactory: makeTokenFactory() })
+  const host = engine.createRoom('h', 'Ari', { mode: 'time_attack', roundDurationSec: 15, countdownMs: 0 })
+  assert.ok(host.ok)
+  const code = host.room.code
+  engine.handleDisconnect('h')
+  clock.advanceBy(299_000)
+  assert.ok(engine.reconnectPlayer('h', code, host.playerId, host.reconnectToken).ok)
+  engine.handleDisconnect('h')
+  clock.advanceBy(300_000)
+  assert.equal(engine.getRoomCount(), 0)
+
+  const winner = engine.createRoom('h', 'Ari', { mode: 'time_attack', roundDurationSec: 15, countdownMs: 0 })
+  assert.ok(winner.ok)
+  assert.ok(engine.joinRoom('g', winner.room.code, 'Sam').ok)
+  engine.setModelReady('h', true)
+  engine.setModelReady('g', true)
+  assert.ok(engine.startMatch('h').ok)
+  clock.advanceBy(15_000)
+  assert.equal(engine.getRoomState(winner.room.code)!.phase, 'GAME_RESULTS')
+  engine.leaveRoom('h')
+  const after = engine.getRoomState(winner.room.code)!
+  assert.deepEqual(after.leaderboard.map(p => p.name), ['Ari', 'Sam'])
+  assert.ok(engine.rematch('g').ok, 'the remaining player hosts the rematch')
+  assert.deepEqual(engine.getRoomState(winner.room.code)!.players.map(p => p.name), ['Sam'])
+})
+
 test('verifier edge cases: transient disconnect preservation, lobby grace, zero timers, and undefined settings', () => {
   const clock = new FakeClock(300_000)
   const privateBySocket = new Map<string, PrivatePlayerState>()
@@ -809,6 +839,7 @@ test('verifier edge cases: transient disconnect preservation, lobby grace, zero 
     tokenFactory: makeTokenFactory(),
     futureSkewToleranceTicks: 0,
     disconnectGraceMs: 5_000,
+    lobbyGraceMs: 5_000,
     emptyRoomTtlMs: 15_000,
     hooks: {
       onPlayerPrivate: (socketId, state) => privateBySocket.set(socketId, state),
@@ -836,7 +867,7 @@ test('verifier edge cases: transient disconnect preservation, lobby grace, zero 
     assert.equal(updUndef.room.settings.roundCount, 2)
   }
 
-  // (a) Lobby disconnectGraceMs: reconnect before grace succeeds; after grace fails with INVALID_RECONNECT
+  // (a) Lobby lobbyGraceMs: reconnect before grace succeeds; after grace fails with INVALID_RECONNECT
   const g1 = engine.joinRoom('g1', code, 'Guest1')
   assert.equal(g1.ok, true)
   if (!g1.ok) return
@@ -1124,6 +1155,7 @@ test('Socket.IO 24-simultaneous-client match: 5 rounds (>345 offers), wire priva
   const connectClient = async (): Promise<TypedClient> => {
     const socket: TypedClient = io(url, {
       forceNew: true,
+      path: SOCKET_PATH,
       transports: ['websocket'],
       autoConnect: false,
     })
@@ -1389,6 +1421,7 @@ test('Socket.IO concurrent multi-room load: 2 rooms x 16 players (32 simultaneou
   const connectClient = async (): Promise<TypedClient> => {
     const socket: TypedClient = io(url, {
       forceNew: true,
+      path: SOCKET_PATH,
       transports: ['websocket'],
       autoConnect: false,
     })
