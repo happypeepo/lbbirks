@@ -1,17 +1,19 @@
 import { defineConfig, devices } from '@playwright/test'
 
-const baseURL = 'http://127.0.0.1:4173'
+// Give each worktree its own PORT and WEB_PORT, or a run reuses another checkout's servers.
+const webPort = process.env.WEB_PORT ?? 4173
+const baseURL = `http://127.0.0.1:${webPort}`
 
 export default defineConfig({
   testDir: './tests/e2e',
   webServer: [
     {
       command: 'npm run server',
-      url: 'http://127.0.0.1:3001/health',
+      url: `http://127.0.0.1:${process.env.PORT ?? 3001}/health`,
       reuseExistingServer: !process.env.CI,
     },
     {
-      command: 'npm run dev -- --host 127.0.0.1 --port 4173 --strictPort',
+      command: `npm run dev -- --host 127.0.0.1 --port ${webPort} --strictPort`,
       url: baseURL,
       reuseExistingServer: !process.env.CI,
     },
