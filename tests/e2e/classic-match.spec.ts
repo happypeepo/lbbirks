@@ -232,7 +232,18 @@ test('two-player Classic match lifecycle, word privacy, live local inference, ro
     }
     await expect(pageA.getByTestId('one-stroke-locked')).toBeHidden()
 
-    await drawSketch(pageA, isTouch)
+    // Single pointer stroke locks the whiteboard immediately; Clear unlocks it cleanly
+    const oneStrokeCanvas = pageA.locator('canvas')
+    const osBox = await oneStrokeCanvas.boundingBox()
+    expect(osBox).not.toBeNull()
+    if (isTouch) {
+      await oneStrokeCanvas.tap({ position: { x: osBox!.width * 0.3, y: osBox!.height * 0.3 } })
+    } else {
+      await pageA.mouse.move(osBox!.x + osBox!.width * 0.3, osBox!.y + osBox!.height * 0.3)
+      await pageA.mouse.down()
+      await pageA.mouse.move(osBox!.x + osBox!.width * 0.35, osBox!.y + osBox!.height * 0.35)
+      await pageA.mouse.up()
+    }
     await expect(pageA.getByTestId('one-stroke-locked')).toBeVisible({ timeout: 5_000 })
     await pageA.getByRole('button', { name: 'Clear' }).click()
     await expect(pageA.getByTestId('one-stroke-locked')).toBeHidden({ timeout: 5_000 })

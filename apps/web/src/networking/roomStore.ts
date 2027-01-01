@@ -1,18 +1,19 @@
 import { io, type ManagerOptions, type Socket, type SocketOptions } from 'socket.io-client'
-import type {
-  AckResult,
-  ClientToServerEvents,
-  ClockSyncAck,
-  ErrorCode,
-  GuessSubmitAck,
-  GuessSubmitPayload,
-  PlayerSolvedEvent,
-  RoomSessionAck,
-  RoomStateAck,
-  ServerConfigEvent,
-  ServerToClientEvents,
-  WordSelectAck,
-  WordSkipAck,
+import {
+  SOCKET_PATH,
+  type AckResult,
+  type ClientToServerEvents,
+  type ClockSyncAck,
+  type ErrorCode,
+  type GuessSubmitAck,
+  type GuessSubmitPayload,
+  type PlayerSolvedEvent,
+  type RoomSessionAck,
+  type RoomStateAck,
+  type ServerConfigEvent,
+  type ServerToClientEvents,
+  type WordSelectAck,
+  type WordSkipAck,
 } from '../../../../packages/shared/protocol.ts'
 import type {
   MatchSettings,
@@ -151,6 +152,10 @@ export class RoomStore {
 
     const socketOpts: Partial<ManagerOptions & SocketOptions> = {
       autoConnect: false,
+      path: SOCKET_PATH,
+      // Vercel cannot serve long-polling, and it ends each connection after a few minutes: resume fast.
+      transports: ['websocket'],
+      reconnectionDelay: 250,
       ...options.socketOptions,
     }
     const targetUrl = options.url ?? defaultServerUrl()
@@ -486,7 +491,6 @@ export class RoomStore {
   private bindSocketListeners(): void {
     this.socket.on('connect', () => {
       if (this.disposed) return
-      this.updateSnapshot({ connection: 'connected' })
       void this.runConnectSync()
       this.startSyncTimer()
 
@@ -498,9 +502,13 @@ export class RoomStore {
         !this.manualSessionActionInFlight
       ) {
         this.reconnectInFlight = true
+        // Not 'connected' until the seat is back: the server rejects room actions before that.
         void this.reconnect(pendingSession).finally(() => {
           this.reconnectInFlight = false
+          if (!this.disposed && this.socket.connected) this.updateSnapshot({ connection: 'connected' })
         })
+      } else {
+        this.updateSnapshot({ connection: 'connected' })
       }
     })
 
@@ -522,6 +530,7 @@ export class RoomStore {
 
     this.socket.on('room:state', room => {
       if (this.disposed) return
+      if (this.isOutdated(room)) return
       const phaseChanged = room.phase !== this.snapshot.room?.phase
       const clearSolved = room.phase === 'LOBBY' || room.phase === 'WORD_SELECTION'
       this.updateSnapshot({
@@ -599,10 +608,10 @@ export class RoomStore {
     try {
       await this.connect()
       return { ok: true }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unable to connect to server'
-      this.updateSnapshot({ lastError: { code: 'NOT_IN_ROOM', message } })
-      return { ok: false, code: 'NOT_IN_ROOM', message }
+    } catch {
+      const message = "Can't reach the game server. Try again."
+      this.updateSnapshot({ lastError: { code: 'SERVER_UNAVAILABLE', message } })
+      return { ok: false, code: 'SERVER_UNAVAILABLE', message }
     }
   }
 
@@ -664,7 +673,7 @@ export class RoomStore {
       }
       writeStoredSession(this.storage, this.storageKey, session)
       this.updateSnapshot({
-        room: res.room,
+        room: this.isOutdated(res.room) ? this.snapshot.room : res.room,
         playerId: res.playerId,
         reconnectToken: res.reconnectToken,
         storedSession: session,
@@ -677,10 +686,15 @@ export class RoomStore {
 
   private applyRoomAck(res: AckResult<RoomStateAck>): void {
     if (res.ok) {
-      this.updateSnapshot({ room: res.room, lastError: null })
+      this.updateSnapshot({ ...(this.isOutdated(res.room) ? {} : { room: res.room }), lastError: null })
     } else {
       this.updateSnapshot({ lastError: { code: res.code, message: res.message } })
     }
+  }
+
+  private isOutdated(room: PublicRoomState): boolean {
+    const current = this.snapshot.room
+    return current !== null && current.code === room.code && room.rev < current.rev
   }
 
   private activeOrStoredSession(): StoredSession | null {

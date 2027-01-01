@@ -20,6 +20,13 @@ export const GAME_MODES = [
 
 export type GameMode = (typeof GAME_MODES)[number]
 
+export const GAME_MODE_LABELS: Record<GameMode, string> = {
+  classic: 'Classic',
+  time_attack: 'Time Attack',
+  one_stroke: 'One Stroke',
+  battle_royale: 'Battle Royale',
+}
+
 export const MIN_PLAYERS = 2
 export const MAX_PLAYERS = 32
 
@@ -103,6 +110,8 @@ export type LeaderboardEntry = {
 
 export type PublicRoomState = {
   code: string
+  /** Never goes down. Updates can overtake each other between server instances; keep the highest. */
+  rev: number
   phase: GamePhase
   hostId: string
   settings: MatchSettings

@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type PointerEvent } from 'react'
+import { useRef, useState } from 'react'
 import type { Drawing } from '../../../../packages/shared/game.ts'
-import { GAME_MODES, MAX_PLAYERS, MIN_PLAYERS, type GameMode } from '../../../../packages/shared/state.ts'
+import { GAME_MODES, GAME_MODE_LABELS, MAX_PLAYERS, MIN_PLAYERS, type GameMode } from '../../../../packages/shared/state.ts'
 import { AiGuessChat } from '../ai/index.ts'
 import { Surface } from '../canvas/Surface.tsx'
 import {
@@ -12,14 +12,8 @@ import {
   useRoundTimer,
   useWordSelection,
 } from '../networking/index.ts'
+import { useOneStroke } from '../play/useOneStroke.ts'
 import './classic-dev.css'
-
-const MODE_LABELS: Record<GameMode, string> = {
-  classic: 'Classic',
-  time_attack: 'Time Attack',
-  one_stroke: 'One Stroke',
-  battle_royale: 'Battle Royale',
-}
 
 function pct(value: number): string {
   return `${(value * 100).toFixed(1)}%`
@@ -43,13 +37,10 @@ function ClassicMatchInner() {
   const [busy, setBusy] = useState(false)
   const [copied, setCopied] = useState(false)
   const [playersExpanded, setPlayersExpanded] = useState<boolean | null>(null)
-  const [strokeLocked, setStrokeLocked] = useState(false)
-  const strokePointerRef = useRef<number | null>(null)
-
-  useEffect(() => {
-    setStrokeLocked(false)
-    strokePointerRef.current = null
-  }, [game.phase, game.round, game.mode])
+  const stroke = useOneStroke(
+    game.mode === 'one_stroke' && !game.solved && !game.eliminated,
+    `${game.phase}:${game.round}:${game.mode}`
+  )
 
   const displayError = localError ?? roomApi.lastError?.message ?? null
 
@@ -70,14 +61,7 @@ function ClassicMatchInner() {
 
   function handleClear() {
     inference.clearCanvas()
-    setStrokeLocked(false)
-    strokePointerRef.current = null
-  }
-
-  function handleStrokeEnd(event: PointerEvent) {
-    if (strokePointerRef.current !== event.pointerId) return
-    strokePointerRef.current = null
-    setStrokeLocked(true)
+    stroke.reset()
   }
 
   async function handleJoin() {
@@ -212,7 +196,7 @@ function ClassicMatchInner() {
                 >
                   {GAME_MODES.map(m => (
                     <option key={m} value={m}>
-                      {MODE_LABELS[m]}
+                      {GAME_MODE_LABELS[m]}
                     </option>
                   ))}
                 </select>
@@ -304,7 +288,7 @@ function ClassicMatchInner() {
             </strong>
             <span className="cm-badges">
               <span className="cm-pill" data-testid="lobby-mode-pill">
-                Mode: {MODE_LABELS[roomApi.mode]}
+                Mode: {GAME_MODE_LABELS[roomApi.mode]}
               </span>
               <span className={allModelsReady ? 'cm-pill cm-pill--ok' : 'cm-pill cm-pill--warn'}>
                 Models {modelReadyCount}/{connectedPlayers.length}
@@ -331,7 +315,7 @@ function ClassicMatchInner() {
               >
                 {GAME_MODES.map(m => (
                   <option key={m} value={m}>
-                    {MODE_LABELS[m]}
+                    {GAME_MODE_LABELS[m]}
                   </option>
                 ))}
               </select>
@@ -397,7 +381,7 @@ function ClassicMatchInner() {
         <section className="cm-card" aria-label="Word selection">
           <div className="cm-hud">
             <span>
-              {MODE_LABELS[game.mode]} · Round {game.round} / {game.totalRounds}
+              {GAME_MODE_LABELS[game.mode]} · Round {game.round} / {game.totalRounds}
             </span>
             {game.mode === 'battle_royale' && (
               <span className="cm-pill cm-pill--ok" data-testid="alive-count">
@@ -471,7 +455,7 @@ function ClassicMatchInner() {
         <section className="cm-card" aria-label="Countdown">
           <h1>{game.eliminated ? 'Spectating next round…' : 'Get ready to draw!'}</h1>
           <div className="cm-notice" data-testid="countdown-banner">
-            {MODE_LABELS[game.mode]} · Starting in {timer.phaseRemainingSec}s
+            {GAME_MODE_LABELS[game.mode]} · Starting in {timer.phaseRemainingSec}s
             {!game.eliminated && (
               <>
                 {' '}
@@ -490,7 +474,7 @@ function ClassicMatchInner() {
                 ? 'Spectating'
                 : `Draw: ${game.selectedWord?.label ?? selection.selectedWord?.label ?? '…'}`}
             </span>
-            <span className="cm-pill">{MODE_LABELS[game.mode]}</span>
+            <span className="cm-pill">{GAME_MODE_LABELS[game.mode]}</span>
             {game.mode === 'time_attack' ? (
               <span className="cm-pill cm-pill--ok" data-testid="time-attack-solved">
                 Solved: {game.solvedCount}
@@ -525,24 +509,14 @@ function ClassicMatchInner() {
 
           <div className="cm-board-layout">
             <div className="cm-canvas-col">
-              <div
-                className="cm-surface-wrap"
-                onPointerDownCapture={event => {
-                  // Same filter as Surface: only a primary press leaves ink.
-                  if (game.mode !== 'one_stroke' || !event.isPrimary || event.button !== 0) return
-                  if (!(event.target instanceof HTMLCanvasElement)) return
-                  if (!strokeLocked && !game.solved) strokePointerRef.current = event.pointerId
-                }}
-                onPointerUpCapture={handleStrokeEnd}
-                onPointerCancelCapture={handleStrokeEnd}
-              >
+              <div className="cm-surface-wrap" {...stroke.handlers}>
                 <Surface ref={drawingRef} />
                 {game.eliminated && (
                   <div className="cm-stroke-lock">
                     <span>Spectating — canvas locked</span>
                   </div>
                 )}
-                {!game.eliminated && game.mode === 'one_stroke' && strokeLocked && !game.solved && (
+                {stroke.locked && (
                   <div className="cm-stroke-lock" data-testid="one-stroke-locked">
                     <span>One Stroke locked — hit Clear to retry</span>
                   </div>
@@ -746,7 +720,7 @@ function ClassicMatchInner() {
       {roomApi.room && game.phase === 'GAME_RESULTS' && (
         <section className="cm-card" aria-label="Final results" data-testid="game-results">
           <div className="cm-summary-bar">
-            <h1>Final Leaderboard ({MODE_LABELS[game.mode]})</h1>
+            <h1>Final Leaderboard ({GAME_MODE_LABELS[game.mode]})</h1>
             {board.myEntry && (
               <span className="cm-pill cm-pill--ok" data-testid="my-final-rank">
                 You: #{board.myEntry.rank} / {board.leaderboard.length} ({board.myEntry.score} pts)

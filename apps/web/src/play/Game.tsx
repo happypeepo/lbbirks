@@ -1,0 +1,406 @@
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import type { Drawing } from '../../../../packages/shared/game.ts'
+import {
+  GAME_MODES,
+  GAME_MODE_LABELS,
+  MAX_PLAYERS,
+  MIN_PLAYERS,
+  type GameMode,
+  type MatchSettings,
+} from '../../../../packages/shared/state.ts'
+import type { AckResult } from '../../../../packages/shared/protocol.ts'
+import { AiGuessChat } from '../ai/index.ts'
+import { Surface } from '../canvas/Surface.tsx'
+import {
+  useDrawingInference,
+  useGameState,
+  useLeaderboard,
+  useRoom,
+  useRoundTimer,
+  useWordSelection,
+} from '../networking/index.ts'
+import { Critter, Icon, Logo, palette, type Look } from '../split/Art.tsx'
+import { useOneStroke } from './useOneStroke.ts'
+
+const MODE_HINTS: Record<GameMode, string> = {
+  classic: 'The faster the AI recognizes your drawing, the more you score.',
+  time_attack: 'One round. Draw as many words as you can. 100 points each.',
+  one_stroke: 'Lift your finger and the drawing locks. Clear to try again.',
+  battle_royale: 'Miss your word and you are out. Rounds keep getting shorter.',
+}
+const SKIP_COOLDOWN_MS = 2_000
+const SCREENS = {
+  LOBBY: 'room',
+  WORD_SELECTION: 'choose',
+  COUNTDOWN: 'choose',
+  DRAWING: 'draw',
+  ROUND_RESULTS: 'result',
+  GAME_RESULTS: 'result',
+} as const
+
+/** The name is the only player detail every browser has, so it picks the avatar. */
+function lookFor(name: string): Look {
+  let hash = 0
+  for (const char of name) hash = (hash * 31 + char.codePointAt(0)!) >>> 0
+  return [hash % 4, (hash >>> 4) % 3, (hash >>> 8) % palette.length]
+}
+
+const points = (value: number) => `${value} ${value === 1 ? 'pt' : 'pts'}`
+
+export function Game() {
+  const drawingRef = useRef<Drawing>(null)
+  const help = useRef<HTMLDialogElement>(null)
+  const room = useRoom()
+  const game = useGameState()
+  const timer = useRoundTimer()
+  const words = useWordSelection()
+  const board = useLeaderboard()
+  const ai = useDrawingInference({ drawingRef })
+
+  const invited = new URLSearchParams(location.search).get('room')?.trim().toUpperCase() ?? ''
+  const [name, setName] = useState('')
+  const [code, setCode] = useState(invited)
+  const [joining, setJoining] = useState(invited !== '')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [copied, setCopied] = useState(false)
+  const [skipCooling, setSkipCooling] = useState(false)
+
+  const canDraw = !game.eliminated && (game.mode === 'time_attack' || !game.solved)
+  const stroke = useOneStroke(game.mode === 'one_stroke' && canDraw, `${game.phase}:${game.round}`)
+
+  // Return to the match after a refresh, unless this tab just opened an invite to another room.
+  useEffect(() => {
+    const saved = room.storedSession
+    if (!saved || (invited && invited !== saved.code)) return
+    void room.reconnect().then(res => {
+      if (!res.ok) room.clearError()
+    })
+  }, [])
+
+  // A stale invite in the address would win over this seat after a refresh.
+  useEffect(() => {
+    if (room.code) history.replaceState(null, '', '/play/')
+  }, [room.code])
+
+  useEffect(() => setError(''), [game.phase])
+
+  useEffect(() => {
+    if (!skipCooling) return
+    const id = setTimeout(() => setSkipCooling(false), SKIP_COOLDOWN_MS)
+    return () => clearTimeout(id)
+  }, [skipCooling])
+
+  async function run(action: () => Promise<AckResult<object>>) {
+    setBusy(true)
+    setError('')
+    const res = await action()
+    if (!res.ok) setError(res.message)
+    setBusy(false)
+    return res.ok
+  }
+
+  function enter(event: FormEvent) {
+    event.preventDefault()
+    const player = name.trim()
+    if (!player) return setError('Enter your name first')
+    if (!joining) return void run(() => room.createRoom(player))
+    if (!code) return setError('Enter a room code')
+    void run(() => room.joinRoom(code, player))
+  }
+
+  async function copyInvite() {
+    try {
+      await navigator.clipboard.writeText(`${location.origin}/play/?room=${room.code}`)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1_500)
+    } catch {
+      setError('Could not copy. Share the room code instead.')
+    }
+  }
+
+  function leave() {
+    const live = game.phase !== 'LOBBY' && game.phase !== 'GAME_RESULTS'
+    if (live && !confirm('Leave this match? You cannot rejoin it.')) return
+    setJoining(false)
+    setCode('')
+    void run(() => room.leaveRoom())
+  }
+
+  const settings = room.room?.settings
+  const change = (next: Partial<MatchSettings>) => void run(() => room.updateSettings(next))
+  const online = room.players.filter(p => p.connected)
+  const loading = online.filter(p => !p.modelReady).length
+  const waitingFor =
+    online.length < MIN_PLAYERS
+      ? 'Invite at least one more player to start.'
+      : loading > 0
+        ? `Loading the AI for ${loading} ${loading === 1 ? 'player' : 'players'}…`
+        : ''
+  const problem = error || room.lastError?.message
+  const inRoom = room.room !== null
+  const screen = game.phase ? SCREENS[game.phase] : 'home'
+  const clock = <span className="clock" role="timer">{timer.phaseRemainingSec}s</span>
+  const roundLabel = game.mode === 'time_attack' ? 'Time Attack' : `Round ${game.round} of ${game.totalRounds}`
+
+  return (
+    <div className={`game live ${screen}`}>
+      <div className="sky" aria-hidden="true" />
+      <nav>
+        <button className="round info" aria-label="How to play" onClick={() => help.current?.showModal()}>
+          <Icon name="help" />
+        </button>
+        {inRoom && (
+          <button className="round" aria-label="Leave room" disabled={busy} onClick={leave}>
+            <Icon name="close" />
+          </button>
+        )}
+      </nav>
+      <main>
+        {(screen === 'home' || screen === 'room') && <Logo />}
+        {inRoom && room.connection !== 'connected' && (
+          <p className="toast" role="status">Connection lost. Reconnecting…</p>
+        )}
+        {problem && <p className="toast bad" role="alert">{problem}</p>}
+        {ai.status === 'error' && (
+          <p className="toast bad" role="alert">
+            The AI did not load. <button className="link" onClick={() => void ai.retry()}>Try again</button>
+          </p>
+        )}
+
+        {!inRoom && (
+          <form className="panel setup" aria-label={joining ? 'Join a room' : 'Create a room'} onSubmit={enter}>
+            <div className="picker"><Critter look={lookFor(name.trim())} /></div>
+            <div className="stack">
+              <label className="field">
+                <Icon name="pencil" />
+                <input
+                  aria-label="Player name"
+                  autoComplete="nickname"
+                  maxLength={22}
+                  placeholder="Enter your name"
+                  value={name}
+                  onChange={e => setName(e.target.value)}
+                />
+              </label>
+              {joining && (
+                <label className="field">
+                  <Icon name="join" />
+                  <input
+                    aria-label="Room code"
+                    autoCapitalize="characters"
+                    autoComplete="off"
+                    maxLength={6}
+                    placeholder="Room code"
+                    value={code}
+                    onChange={e => setCode(e.target.value.trim().toUpperCase())}
+                  />
+                </label>
+              )}
+              <button className="key green play" disabled={busy}>
+                <Icon name="play" />{joining ? 'Join room' : 'Create room'}
+              </button>
+              <button
+                type="button"
+                className="key blue"
+                onClick={() => {
+                  setError('')
+                  room.clearError()
+                  setJoining(!joining)
+                }}
+              >
+                <Icon name={joining ? 'people' : 'join'} />
+                {joining ? 'Create a room instead' : 'Join with a code'}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {game.phase === 'LOBBY' && settings && (
+          <section className="panel" aria-label="Lobby">
+            <div className="row">
+              <div className="code"><small>Room code</small><h1 data-testid="room-code">{room.code}</h1></div>
+              <button className="key gold" onClick={() => void copyInvite()}>{copied ? 'Copied!' : 'Copy invite'}</button>
+            </div>
+            <ul className="people" aria-label={`Players, ${room.players.length} of ${MAX_PLAYERS}`}>
+              {room.players.map(p => (
+                <li className={p.id === room.playerId ? 'you' : ''} key={p.id}>
+                  <Critter look={lookFor(p.name)} />
+                  <span className="name">{p.name}{p.id === room.playerId && ' (you)'}</span>
+                  <small>{!p.connected ? 'Offline' : !p.modelReady ? 'Loading AI…' : p.id === room.hostId ? 'Host' : 'Ready'}</small>
+                </li>
+              ))}
+            </ul>
+            {room.isHost ? (
+              <div className="options">
+                <label>Mode
+                  <select value={settings.mode} onChange={e => change({ mode: e.target.value as GameMode })}>
+                    {GAME_MODES.map(mode => <option key={mode} value={mode}>{GAME_MODE_LABELS[mode]}</option>)}
+                  </select>
+                </label>
+                {settings.mode !== 'time_attack' && (
+                  <label>Rounds
+                    <select value={settings.roundCount} onChange={e => change({ roundCount: Number(e.target.value) })}>
+                      {[1, 3, 5, 10].map(n => <option key={n}>{n}</option>)}
+                    </select>
+                  </label>
+                )}
+                <label>Seconds
+                  <select value={settings.roundDurationSec} onChange={e => change({ roundDurationSec: Number(e.target.value) })}>
+                    {[15, 30, 60, 90].map(n => <option key={n}>{n}</option>)}
+                  </select>
+                </label>
+              </div>
+            ) : (
+              <p data-testid="lobby-mode">
+                <strong>{GAME_MODE_LABELS[settings.mode]}</strong>
+                {settings.mode !== 'time_attack' && ` · ${settings.roundCount} ${settings.roundCount === 1 ? 'round' : 'rounds'}`}
+                {` · ${settings.roundDurationSec}s`}
+              </p>
+            )}
+            <p>{MODE_HINTS[settings.mode]}</p>
+            {room.isHost ? (
+              <>
+                <button className="key green" disabled={busy || waitingFor !== ''} onClick={() => void run(room.startMatch)}>
+                  Start game
+                </button>
+                {waitingFor && <p role="status">{waitingFor}</p>}
+              </>
+            ) : (
+              <p role="status">Waiting for the host to start…</p>
+            )}
+          </section>
+        )}
+
+        {game.phase === 'WORD_SELECTION' && (
+          <section className="panel" aria-label="Word selection">
+            <p>{roundLabel}</p>
+            <div className="row">
+              <h1>{game.eliminated ? 'You’re out' : words.hasSelected ? 'Locked in!' : 'Pick a word'}</h1>{clock}
+            </div>
+            {game.eliminated ? (
+              <p>{game.aliveCount} players are still in. Stick around for the winner.</p>
+            ) : words.hasSelected ? (
+              <p>You’re drawing <strong>{words.selectedWord?.label}</strong>. Waiting for the others…</p>
+            ) : (
+              words.offers?.map((choice, i) => (
+                <button
+                  className={`key ${['gold', 'blue', 'green'][i]}`}
+                  data-testid="word-offer"
+                  disabled={busy}
+                  key={choice.id}
+                  onClick={() => void run(() => words.selectWord(choice.id))}
+                >
+                  {choice.label}
+                </button>
+              ))
+            )}
+          </section>
+        )}
+
+        {game.phase === 'COUNTDOWN' && (
+          <section className="panel" aria-label="Get ready">
+            <p>{game.eliminated ? 'Next round starts in' : 'Get ready to draw'}</p>
+            {!game.eliminated && <h1>{game.selectedWord?.label}</h1>}
+            <div className="big" role="timer">{timer.phaseRemainingSec}</div>
+          </section>
+        )}
+
+        {game.phase === 'DRAWING' && (
+          <section className="panel arena" aria-label="Drawing round">
+            <div className="row">
+              <h1 data-testid="target">{game.eliminated ? 'You’re out' : `Draw ${game.selectedWord?.label ?? ''}`}</h1>{clock}
+            </div>
+            <div className="board" {...stroke.handlers}>
+              <Surface ref={drawingRef} />
+              {(!canDraw || stroke.locked) && (
+                <div className="lock" data-testid="board-lock" role="status">
+                  {game.eliminated
+                    ? 'Watch the others finish'
+                    : stroke.locked
+                      ? 'Stroke used. Clear to try again.'
+                      : `The AI got it! +${points(game.roundPoints)}`}
+                </div>
+              )}
+            </div>
+            <div className="side">
+              <div className="row">
+                <button
+                  className="key"
+                  disabled={!canDraw}
+                  onClick={() => {
+                    ai.clearCanvas()
+                    stroke.reset()
+                  }}
+                >
+                  Clear
+                </button>
+                {game.mode === 'time_attack' && (
+                  <button
+                    className="key gold"
+                    disabled={busy || skipCooling}
+                    onClick={() => void run(() => room.skipWord()).then(ok => ok && setSkipCooling(true))}
+                  >
+                    Skip word
+                  </button>
+                )}
+              </div>
+              <p className="tally">
+                {game.mode === 'time_attack'
+                  ? `${game.solvedCount} solved · ${points(game.myPlayer?.score ?? 0)}`
+                  : `${roundLabel} · ${room.players.filter(p => p.solved).length} of ${game.aliveCount} done`}
+              </p>
+              <AiGuessChat entries={ai.chatLog} title="AI guesses" emptyHint="Start drawing. The AI guesses twice a second." />
+              <p className="unseen" role="status">{ai.displayedGuess ? `AI guesses ${ai.displayedGuess.label}` : ''}</p>
+            </div>
+          </section>
+        )}
+
+        {game.phase === 'ROUND_RESULTS' && board.roundSummary && (
+          <section className="panel" aria-label="Round results">
+            <div className="row"><h1>Round {board.roundSummary.round} results</h1>{clock}</div>
+            <ul className="people">
+              {[...board.roundSummary.players].sort((a, b) => b.roundPoints - a.roundPoints).map(p => (
+                <li className={p.playerId === room.playerId ? 'you' : ''} key={p.playerId}>
+                  <Critter look={lookFor(p.name)} />
+                  <span className="name">{p.name}<small>{p.target?.label ?? 'No word'}{p.eliminated && ' · Out'}</small></span>
+                  <strong>{p.solved ? `+${p.roundPoints}` : 'Missed'}</strong>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {game.phase === 'GAME_RESULTS' && (
+          <section className="panel" aria-label="Final results">
+            <h1>{board.winners.length > 1 ? 'It’s a tie!' : `${board.winner?.name ?? 'Nobody'} wins!`}</h1>
+            <ol className="people" data-testid="leaderboard">
+              {board.leaderboard.map(p => (
+                <li className={p.id === room.playerId ? 'you' : ''} key={p.id}>
+                  <b>#{p.rank}</b>
+                  <Critter look={lookFor(p.name)} />
+                  <span className="name">{p.name}{p.id === room.playerId && ' (you)'}
+                    {game.mode === 'battle_royale' && <small>{p.eliminated ? `Out in round ${p.eliminatedRound}` : 'Survived'}</small>}
+                  </span>
+                  <strong>{points(p.score)}</strong>
+                </li>
+              ))}
+            </ol>
+            {room.isHost ? (
+              <button className="key green" disabled={busy} onClick={() => void run(room.rematch)}>Play again</button>
+            ) : (
+              <p role="status">Waiting for the host to start a rematch…</p>
+            )}
+          </section>
+        )}
+      </main>
+      <dialog ref={help} className="panel" aria-label="How to play">
+        <h1>How to play</h1>
+        <p>Everyone gets a secret word. Draw it before time runs out.</p>
+        <p>The AI on your own device guesses as you draw. Once it names your word, you score. It gets less picky halfway through.</p>
+        <p>Your drawing never leaves your device.</p>
+        <button className="key green" onClick={() => help.current?.close()}>Got it!</button>
+      </dialog>
+    </div>
+  )
+}

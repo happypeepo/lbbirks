@@ -1,6 +1,7 @@
 import { createApp } from './app.ts'
 
-const app = createApp()
+const redisUrl = process.env.REDIS_URL
+const app = createApp(redisUrl ? { redis: { url: redisUrl, prefix: 'lbbirks:local' } } : {})
 const host = process.env.HOST ?? '127.0.0.1'
 const port = Number(process.env.PORT ?? 3001)
 
