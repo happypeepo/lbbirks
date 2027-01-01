@@ -46,6 +46,14 @@ async function drawAcrossCenter(page: Page): Promise<void> {
   await page.mouse.up()
 }
 
+test('choosing a prompt opens a board with an AI guess action', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('button', { name: 'belt' }).click()
+  await expect(page.getByRole('heading', { name: 'Draw belt' })).toBeVisible()
+  await expect(page.getByTestId('model-status')).toContainText('Model: ready', { timeout: 30_000 })
+  await expect(page.getByRole('button', { name: 'Ask AI to guess' })).toBeDisabled()
+})
+
 test('drawing tools preserve ink, erase transparently, and keep clear undoable', async ({ page }) => {
   await page.goto('/preview/board')
   const canvas = page.locator('canvas')
@@ -75,6 +83,7 @@ test('drawing tools preserve ink, erase transparently, and keep clear undoable',
     { width: 844, height: 390 },
   ]) {
     await page.setViewportSize(viewport)
+    await page.evaluate(() => window.scrollTo(0, 0))
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth > window.innerWidth + 1,
     )
@@ -88,8 +97,10 @@ test('drawing tools preserve ink, erase transparently, and keep clear undoable',
 })
 
 test('AI drawing preview recognizes locally and supports undo, redo, and reversible clear', async ({ page }) => {
-  await page.goto('/preview/inference')
+  await page.goto('/preview/board')
   await expect(page.getByTestId('model-status')).toContainText('Model: ready', { timeout: 30_000 })
+  await expect(page.getByRole('heading', { name: 'Draw flashlight' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Ask AI to guess' })).toBeDisabled()
 
   const canvas = page.locator('canvas')
   await expect(page.getByRole('button', { name: 'Undo' })).toBeDisabled()
@@ -97,6 +108,7 @@ test('AI drawing preview recognizes locally and supports undo, redo, and reversi
   const fullDrawingInk = await countInkPixels(page)
   expect(fullDrawingInk).toBeGreaterThan(20)
 
+  await page.getByRole('button', { name: 'Ask AI to guess' }).click()
   await expect(page.getByTestId('current-guess')).toHaveText('sun', { timeout: 10_000 })
   await expect(page.getByRole('button', { name: 'Undo' })).toBeEnabled()
   await page.getByRole('button', { name: 'Undo' }).click()

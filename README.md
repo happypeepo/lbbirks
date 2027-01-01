@@ -2,11 +2,11 @@
 
 Everyone draws. Each device guesses its own sketch with DoodleNet. A successful match earns more points the earlier it happens.
 
-**Starter status** — The offline preview lets you pick a fixture word, sketch and clear. The server exposes health and a Socket.IO configuration handshake. Real inference, multiplayer rounds and scoring are still to build.
+**Classic prototype** — Draw a prompt and ask the on-device DoodleNet model to guess it. The model uses the 345 bundled categories; sketches stay in the browser. `/preview/play` contains the multiplayer room flow and synchronized Classic rounds.
 
 ## Start independently
 
-Open this repository in your coding agent. Paste the matching prompt below. No API key, model download or running server is needed for either preview.
+Open this repository in your coding agent. Paste the matching prompt below. No API key or cloud inference is needed.
 
 **Medhansh (@meddebug)**
 
@@ -23,8 +23,8 @@ Open this repository in your coding agent. Paste the matching prompt below. No A
 Use Node 24 and npm from the repository root.
 
 1. Run `npm ci` and `npx playwright install chromium webkit` once.
-2. Run `npm run dev` and open the printed address. Use `/preview/board` to bypass word selection.
-3. For backend work run `npm run server` in another terminal. Check http://127.0.0.1:3001/health.
+2. Run `npm run dev` and open the printed address. Use `/preview/board` to draw and ask the local AI to guess, or `/preview/inference` to inspect its predictions.
+3. For multiplayer, run `npm run server` in another terminal, then open `/preview/play`. Check http://127.0.0.1:3001/health if the room server does not connect.
 4. Run `npm run check` before handing off changes. Linux CI installs browser system dependencies too.
 
 See [agent workflow](AGENTS.md), [game rules](docs/classic.md) and [model label provenance](packages/vocabulary/README.md).

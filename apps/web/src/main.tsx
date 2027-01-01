@@ -1,7 +1,6 @@
 import { createRoot } from 'react-dom/client'
 import { useState } from 'react'
 import { Selection } from './pages/Selection'
-import { Board } from './gameplay/Board'
 import { InferencePlayground } from './preview/InferencePlayground'
 import { ClassicMatchDev } from './preview/ClassicMatchDev'
 import { sampleRoom, sampleOffers } from './networking/fixtures'
@@ -17,10 +16,12 @@ function Preview() {
   if (location.pathname === '/preview/play') {
     return <ClassicMatchDev />
   }
+  if (choice) {
+    return <InferencePlayground choice={choice} onExit={() => select(null)} />
+  }
   return <main>
     <header><b>Lbbirks.io</b><small>Offline preview</small></header>
-    {choice ? <Board choice={choice} onExit={() => select(null)} /> :
-      <Selection room={sampleRoom} choices={sampleOffers} onSelect={select} />}
+    <Selection room={sampleRoom} choices={sampleOffers} onSelect={select} />
   </main>
 }
 createRoot(document.getElementById('root')!).render(<Preview />)
