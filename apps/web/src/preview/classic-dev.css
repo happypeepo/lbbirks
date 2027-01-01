@@ -97,7 +97,9 @@
   font-weight: 600;
 }
 
-.cm-field input {
+.cm-field input,
+.cm-field select,
+.cm-mode-row select {
   width: 100%;
   min-height: 44px;
   padding: 0.5rem 0.7rem;
@@ -106,6 +108,61 @@
   font: inherit;
   background: #fffdf8;
   color: #232345;
+}
+
+.cm-mode-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.cm-mode-row label {
+  font-size: 0.85rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.cm-spectator {
+  padding: 0.6rem 0.8rem;
+  border-radius: 8px;
+  background: #fff0c7;
+  color: #7c4d00;
+  font-size: 0.9rem;
+  font-weight: 600;
+  text-align: center;
+}
+
+.cm-surface-wrap {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  max-width: 100%;
+}
+
+.cm-stroke-lock {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 0.5rem;
+  border-radius: 10px;
+  background: rgba(35, 35, 69, 0.14);
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.cm-stroke-lock span {
+  padding: 0.35rem 0.7rem;
+  border-radius: 999px;
+  background: #232345;
+  color: #ffffff;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.cm-ai-chat {
+  max-height: 230px;
 }
 
 .cm-row {

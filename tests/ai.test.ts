@@ -16,6 +16,10 @@ import {
 } from '../apps/web/src/ai/model.ts'
 import {
   InferenceScheduler,
+  MAX_AI_CHAT_ENTRIES,
+  appendAiChatEntry,
+  formatAiGuessEntry,
+  type AiGuessChatEntry,
   type DisplayedGuess,
   type SchedulerClock,
 } from '../apps/web/src/ai/scheduler.ts'
@@ -645,4 +649,113 @@ test('InferenceScheduler discards in-flight results on stop() or blank canvas an
   await step3
   assert.equal(errors.length, 1)
   assert.equal(scheduler.getState().inFlight, false)
+})
+
+test('InferenceScheduler live 500ms chatLog emits thinking/guess/system entries, uses cached scores, skips blank, and caps at MAX_AI_CHAT_ENTRIES', async () => {
+  // Pure helper checks: formatAiGuessEntry + appendAiChatEntry cap
+  const thinking = formatAiGuessEntry({ tick: 1, label: 'sun', confidence: 0.42, qualifies: false, timestamp: 1000 })
+  assert.equal(thinking.kind, 'thinking')
+  assert.equal(thinking.text, 'Hmm… maybe sun?')
+  assert.equal(thinking.label, 'sun')
+  assert.equal(thinking.confidence, 0.42)
+  assert.equal(thinking.timestamp, 1000)
+
+  const qualifying = formatAiGuessEntry({ tick: 2, label: 'sun', confidence: 0.88, qualifies: true, timestamp: 1500 })
+  assert.equal(qualifying.kind, 'guess')
+  assert.equal(qualifying.text, 'Is it a sun?')
+
+  let cappedLog: readonly AiGuessChatEntry[] = []
+  for (let i = 1; i <= MAX_AI_CHAT_ENTRIES + 15; i++) {
+    cappedLog = appendAiChatEntry(
+      cappedLog,
+      formatAiGuessEntry({ tick: i, label: 'sun', confidence: 0.9, qualifies: true, timestamp: i * 500 }),
+    )
+  }
+  assert.equal(cappedLog.length, MAX_AI_CHAT_ENTRIES)
+  assert.equal(cappedLog[0].tick, 16)
+  assert.equal(cappedLog[cappedLog.length - 1].tick, MAX_AI_CHAT_ENTRIES + 15)
+
+  // Scheduler integration checks
+  let activeRaster = createRaster(64, 64, [0, 0, 0, 0])
+  let classifyCalls = 0
+  let nextResult: () => Promise<ClassificationResult> = async () => makeScores(6, 0.52) // sun @ 52%
+
+  const scheduler = new InferenceScheduler({
+    getSnapshot: () => activeRaster,
+    classify: async () => {
+      classifyCalls++
+      return await nextResult()
+    },
+    clock: createManualClock().clock,
+    totalTicks: MAX_AI_CHAT_ENTRIES + 20,
+  })
+
+  // 1. Blank canvas stays completely quiet
+  await scheduler.step() // tick 1
+  await scheduler.step() // tick 2
+  assert.equal(classifyCalls, 0)
+  assert.equal(scheduler.getState().chatLog.length, 0)
+
+  // 2. Non-blank below 70% threshold emits 'thinking'
+  drawSegment(activeRaster, 10, 32, 54, 32, 4)
+  await scheduler.step() // tick 3
+  assert.equal(classifyCalls, 1)
+  let log = scheduler.getState().chatLog
+  assert.equal(log.length, 1)
+  assert.equal(log[0].kind, 'thinking')
+  assert.equal(log[0].tick, 3)
+  assert.equal(log[0].label, 'sun')
+  assert.equal(log[0].text, 'Hmm… maybe sun?')
+
+  // 3. Unchanged canvas on next tick still appends live chat entry via cached scores WITHOUT extra classify()
+  await scheduler.step() // tick 4
+  assert.equal(classifyCalls, 1)
+  log = scheduler.getState().chatLog
+  assert.equal(log.length, 2)
+  assert.equal(log[1].kind, 'thinking')
+  assert.equal(log[1].tick, 4)
+
+  // 4. Canvas change crossing threshold emits 'guess', and unchanged tick after that STILL posts 'guess'
+  //    even though displayedGuess suppresses consecutive duplicates
+  drawSegment(activeRaster, 10, 16, 54, 16, 4)
+  nextResult = async () => makeScores(6, 0.86) // sun @ 86%
+  await scheduler.step() // tick 5
+  assert.equal(classifyCalls, 2)
+  await scheduler.step() // tick 6 (unchanged canvas, duplicate suppressed on displayedGuess)
+  assert.equal(classifyCalls, 2)
+  assert.equal(scheduler.getState().suppressedDuplicate, true)
+
+  log = scheduler.getState().chatLog
+  assert.equal(log.length, 4)
+  assert.equal(log[2].kind, 'guess')
+  assert.equal(log[2].tick, 5)
+  assert.equal(log[2].text, 'Is it a sun?')
+  assert.equal(log[3].kind, 'guess')
+  assert.equal(log[3].tick, 6)
+  assert.equal(log[3].text, 'Is it a sun?')
+
+  // 5. clear() appends 'system' entry ("Canvas cleared"), and subsequent blank ticks stay quiet
+  scheduler.clear()
+  activeRaster = createRaster(64, 64, [0, 0, 0, 0])
+  await scheduler.step() // tick 7 (blank)
+  log = scheduler.getState().chatLog
+  assert.equal(log.length, 5)
+  assert.equal(log[4].kind, 'system')
+  assert.equal(log[4].text, 'Canvas cleared')
+
+  // 6. reset() clears chatLog cleanly for a new round
+  scheduler.reset()
+  assert.equal(scheduler.getState().chatLog.length, 0)
+
+  // 7. Running > MAX_AI_CHAT_ENTRIES non-blank ticks caps chatLog at MAX_AI_CHAT_ENTRIES without extra classify calls
+  drawSegment(activeRaster, 12, 12, 52, 52, 4)
+  classifyCalls = 0
+  for (let i = 0; i < MAX_AI_CHAT_ENTRIES + 10; i++) {
+    await scheduler.step()
+  }
+  assert.equal(classifyCalls, 1)
+  log = scheduler.getState().chatLog
+  assert.equal(log.length, MAX_AI_CHAT_ENTRIES)
+  assert.equal(log[0].tick, 11)
+  assert.equal(log[log.length - 1].tick, MAX_AI_CHAT_ENTRIES + 10)
 })
