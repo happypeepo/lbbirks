@@ -9,6 +9,12 @@ import {
   type TopPrediction,
 } from '../ai/model.ts'
 import { preprocessImageData, type PreprocessMode, type RasterSource } from '../ai/preprocess.ts'
+import {
+  appendAiChatEntry,
+  formatAiGuessEntry,
+  type AiGuessChatEntry,
+  type AiGuessChatKind,
+} from '../ai/scheduler.ts'
 import { useRoomSnapshot, useRoomStore } from './hooks.ts'
 
 export type DrawingGuess = Guess & {
@@ -22,6 +28,7 @@ export type SyncedInferenceState = {
   currentGuess: DrawingGuess | null
   displayedGuess: DrawingGuess | null
   top5: TopPrediction[]
+  chatLog: readonly AiGuessChatEntry[]
   latencyMs: number | null
   tensorCount: number
   inFlight: boolean
@@ -65,6 +72,7 @@ export class SyncedInferenceDriver {
   private readonly yieldToMain: () => Promise<void>
 
   private epoch = 0
+  private chatSeq = 0
   private inFlight = false
   private lastEvaluatedTick = 0
   private lastFingerprint: string | null = null
@@ -78,6 +86,7 @@ export class SyncedInferenceDriver {
     currentGuess: null,
     displayedGuess: null,
     top5: [],
+    chatLog: [],
     latencyMs: null,
     tensorCount: 0,
     inFlight: false,
@@ -95,21 +104,59 @@ export class SyncedInferenceDriver {
   }
 
   getState(): SyncedInferenceState {
-    return { ...this.state, top5: [...this.state.top5] }
+    return { ...this.state, top5: [...this.state.top5], chatLog: [...this.state.chatLog] }
   }
 
-  clearCanvasCache(): void {
+  appendChatEntry(
+    text: string,
+    kind: AiGuessChatKind = 'system',
+    extra?: { tick?: number; label?: string; confidence?: number }
+  ): void {
+    const tick = extra?.tick ?? this.state.currentTick
+    const entry: AiGuessChatEntry = {
+      id: `${kind}-${tick}-${++this.chatSeq}`,
+      tick,
+      timestamp: Date.now(),
+      kind,
+      ...(extra?.label !== undefined ? { label: extra.label } : {}),
+      ...(extra?.confidence !== undefined ? { confidence: extra.confidence } : {}),
+      text,
+    }
+    this.state = {
+      ...this.state,
+      chatLog: appendAiChatEntry(this.state.chatLog, entry),
+    }
+    this.emit()
+  }
+
+  /** Lets an unchanged drawing submit again after the server or network rejected its guess. */
+  allowResubmit(): void {
+    this.lastSubmittedFingerprint = null
+  }
+
+  clearCanvasCache(systemMessage = 'Canvas cleared'): void {
     this.epoch++
     this.lastFingerprint = null
     this.lastSubmittedFingerprint = null
     this.lastScores = null
     this.lastDisplayedCategoryId = null
+    const nextChat =
+      systemMessage.length > 0
+        ? appendAiChatEntry(this.state.chatLog, {
+            id: `sys-${this.state.currentTick}-${++this.chatSeq}`,
+            tick: this.state.currentTick,
+            timestamp: Date.now(),
+            kind: 'system',
+            text: systemMessage,
+          })
+        : this.state.chatLog
     this.state = {
       ...this.state,
       isBlank: true,
       currentGuess: null,
       displayedGuess: null,
       top5: [],
+      chatLog: nextChat,
     }
     this.emit()
   }
@@ -128,6 +175,7 @@ export class SyncedInferenceDriver {
       currentGuess: null,
       displayedGuess: null,
       top5: [],
+      chatLog: [],
       latencyMs: null,
       tensorCount: this.state.tensorCount,
       inFlight: this.inFlight,
@@ -235,15 +283,25 @@ export class SyncedInferenceDriver {
     }
 
     const candidate: Guess = { id: top.id, confidence: top.confidence, tick }
-    if (!qualifiesForRound(candidate, totalTicks)) {
-      this.state = { ...this.state, currentGuess: null }
+    const label = categories[candidate.id] ?? `#${candidate.id}`
+    const qualifies = qualifiesForRound(candidate, totalTicks)
+    const chatEntry = formatAiGuessEntry({
+      tick,
+      label,
+      confidence: candidate.confidence,
+      qualifies,
+    })
+    const nextChatLog = appendAiChatEntry(this.state.chatLog, chatEntry)
+
+    if (!qualifies) {
+      this.state = { ...this.state, currentGuess: null, chatLog: nextChatLog }
       this.emit()
       return
     }
 
     const enriched: DrawingGuess = {
       ...candidate,
-      label: categories[candidate.id] ?? `#${candidate.id}`,
+      label,
     }
 
     const nextDisplayed =
@@ -254,6 +312,7 @@ export class SyncedInferenceDriver {
       ...this.state,
       currentGuess: enriched,
       displayedGuess: nextDisplayed,
+      chatLog: nextChatLog,
     }
     this.emit()
     if (fingerprint !== this.lastSubmittedFingerprint) {
@@ -284,6 +343,7 @@ export type UseDrawingInferenceResult = {
   currentGuess: DrawingGuess | null
   displayedGuess: DrawingGuess | null
   top5: TopPrediction[]
+  chatLog: readonly AiGuessChatEntry[]
   latencyMs: number | null
   tensorCount: number
   currentTick: number
@@ -307,6 +367,8 @@ export function useDrawingInference({
   const driverRef = useRef<SyncedInferenceDriver | null>(null)
   const lastReportedReadyKeyRef = useRef<string | null>(null)
   const lastResetKeyRef = useRef<string>('')
+  const lastWordIdRef = useRef<number | null>(null)
+  const lastEliminatedRef = useRef<boolean>(false)
 
   const [modelSnap, setModelSnap] = useState<ModelSnapshot>({
     status: 'idle',
@@ -326,6 +388,7 @@ export function useDrawingInference({
     currentGuess: null,
     displayedGuess: null,
     top5: [],
+    chatLog: [],
     latencyMs: null,
     tensorCount: 0,
     inFlight: false,
@@ -373,9 +436,16 @@ export function useDrawingInference({
 
   // Clear canvas & reset inference state whenever a new round starts or we leave DRAWING.
   const phase = room?.phase ?? null
+  const gameMode = room?.settings.mode ?? 'classic'
   const round = room?.round ?? 0
   const totalTicks = room?.totalTicks ?? 120
   const solved = myPlayer?.solved ?? false
+  const eliminated = myPlayer?.eliminated ?? false
+  const eliminatedRound = myPlayer?.eliminatedRound ?? null
+  const selectedWord =
+    room && snap.privateState && snap.privateState.round === room.round
+      ? snap.privateState.selectedWord ?? null
+      : null
 
   useEffect(() => {
     const resetKey = `${room?.code ?? ''}:${round}:${phase ?? ''}`
@@ -383,6 +453,7 @@ export function useDrawingInference({
     lastResetKeyRef.current = resetKey
 
     if (phase === 'WORD_SELECTION' || phase === 'COUNTDOWN' || phase === 'LOBBY') {
+      lastWordIdRef.current = null
       drawingRef.current?.clear()
       driverRef.current?.resetRound(totalTicks)
       setInfState(prev => ({
@@ -393,21 +464,58 @@ export function useDrawingInference({
         currentGuess: null,
         displayedGuess: null,
         top5: [],
+        chatLog: [],
       }))
     }
   }, [room?.code, round, phase, totalTicks, drawingRef])
 
-  // Run synchronized server-tick inference strictly during DRAWING while unsolved.
+  // Auto-clear canvas when Time Attack rotates to a new word (solve or skip).
+  useEffect(() => {
+    if (phase !== 'DRAWING' || gameMode !== 'time_attack' || !selectedWord) return
+    if (lastWordIdRef.current !== null && lastWordIdRef.current !== selectedWord.id) {
+      drawingRef.current?.clear()
+      driverRef.current?.clearCanvasCache(`Next word: ${selectedWord.label}`)
+    }
+    lastWordIdRef.current = selectedWord.id
+  }, [phase, gameMode, selectedWord?.id, selectedWord?.label, drawingRef])
+
+  // Surface Battle Royale elimination in the chat feed.
+  useEffect(() => {
+    if (eliminated && !lastEliminatedRef.current) {
+      const msg = eliminatedRound
+        ? `Eliminated in Round ${eliminatedRound} — spectating`
+        : 'Eliminated — spectating'
+      if (driverRef.current) {
+        driverRef.current.appendChatEntry(msg, 'system')
+      } else {
+        setInfState(prev => ({
+          ...prev,
+          chatLog: appendAiChatEntry(prev.chatLog, {
+            id: `elim-${round}-${Date.now()}`,
+            tick: prev.currentTick,
+            timestamp: Date.now(),
+            kind: 'system',
+            text: msg,
+          }),
+        }))
+      }
+    }
+    lastEliminatedRef.current = eliminated
+  }, [eliminated, eliminatedRound, round])
+
+  // Run synchronized server-tick inference strictly during DRAWING while active & unsolved.
   const activeDrawing =
     enabled &&
     isModelReady &&
     phase === 'DRAWING' &&
     room?.roundStartAt !== null &&
-    !solved
+    !eliminated &&
+    (gameMode === 'time_attack' || !solved)
 
   useEffect(() => {
     if (!activeDrawing || !room) return
 
+    const activeCode = room.code
     const activeRound = room.round
     const activeTotalTicks = room.totalTicks
     let cancelled = false
@@ -427,16 +535,54 @@ export function useDrawingInference({
         const latestRoom = store.getSnapshot().room
         if (!latestRoom || latestRoom.phase !== 'DRAWING' || latestRoom.round !== activeRound) return
         const me = latestRoom.players.find(p => p.id === store.getSnapshot().playerId)
-        if (!me || me.solved) return
-        void store.submitGuess(
-          {
-            round: activeRound,
-            tick: guess.tick,
-            categoryId: guess.id,
-            confidence: guess.confidence,
-          },
-          { suppressRaceError: true }
-        )
+        if (!me || me.eliminated || (latestRoom.settings.mode !== 'time_attack' && me.solved)) return
+        void store
+          .submitGuess(
+            {
+              round: activeRound,
+              tick: guess.tick,
+              categoryId: guess.id,
+              confidence: guess.confidence,
+            },
+            { suppressRaceError: true }
+          )
+          .then(res => {
+            if (!res.ok) {
+              driver.allowResubmit()
+              return
+            }
+            if (!res.matched) return
+            const matchedText = `Matched "${guess.label}"! +${res.points} pts`
+            if (!cancelled) {
+              driver.appendChatEntry(matchedText, 'matched', {
+                tick: guess.tick,
+                label: guess.label,
+                confidence: guess.confidence,
+              })
+              if (res.nextWord && lastWordIdRef.current !== res.nextWord.id) {
+                lastWordIdRef.current = res.nextWord.id
+                drawingRef.current?.clear()
+                driver.clearCanvasCache(`Next word: ${res.nextWord.label}`)
+              }
+            } else {
+              // In single-solve modes, room:state may stop activeDrawing before the guess ack resolves.
+              const latest = store.getSnapshot().room
+              if (latest && latest.code === activeCode && latest.round === activeRound) {
+                setInfState(prev => ({
+                  ...prev,
+                  chatLog: appendAiChatEntry(prev.chatLog, {
+                    id: `matched-${guess.tick}-${Date.now()}`,
+                    tick: guess.tick,
+                    timestamp: Date.now(),
+                    kind: 'matched',
+                    label: guess.label,
+                    confidence: guess.confidence,
+                    text: matchedText,
+                  }),
+                }))
+              }
+            }
+          })
       },
       onState: next => {
         if (!cancelled) setInfState(next)
@@ -479,6 +625,7 @@ export function useDrawingInference({
     currentGuess: infState.currentGuess,
     displayedGuess: infState.displayedGuess,
     top5: infState.top5,
+    chatLog: infState.chatLog,
     latencyMs: infState.latencyMs,
     tensorCount: infState.tensorCount || modelSnap.tensorCount,
     currentTick: infState.currentTick,

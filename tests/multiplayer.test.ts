@@ -11,6 +11,7 @@ import {
   validateRoomCreate,
   validateRoomJoin,
   validateWordSelect,
+  validateWordSkip,
   type AckResult,
   type ClientToServerEvents,
   type PlayerSolvedEvent,
@@ -159,9 +160,15 @@ test('scoring formula, thresholds and tie-preserving leaderboard', () => {
 
 test('protocol runtime validators reject malformed payloads and image blobs', () => {
   assert.equal(validateRoomCreate({ name: '  Ari  ' }).ok, true)
+  assert.equal(validateRoomCreate({ name: 'Ari', settings: { mode: 'battle_royale' } }).ok, true)
+  assert.equal(validateRoomCreate({ name: 'Ari', settings: { mode: 'bogus' as never } }).ok, false)
   assert.equal(validateRoomCreate({ name: '   ' }).ok, false)
   assert.equal(validateRoomCreate({ name: 'Ari', settings: { roundCount: 99 } }).ok, false)
   assert.equal(validateRoomCreate({ name: 'Ari', extra: 1 }).ok, false)
+
+  assert.equal(validateWordSkip({ round: 1 }).ok, true)
+  assert.equal(validateWordSkip({ round: 0 }).ok, false)
+  assert.equal(validateWordSkip({ round: 1, extra: true }).ok, false)
 
   const joined = validateRoomJoin({ code: ' ab12cd ', name: 'Sam' })
   assert.equal(joined.ok, true)
@@ -1469,4 +1476,295 @@ test('Socket.IO concurrent multi-room load: 2 rooms x 16 players (32 simultaneou
 
   const [codeA, codeB] = await Promise.all([runRoom(roomASockets, 'A'), runRoom(roomBSockets, 'B')])
   assert.notEqual(codeA, codeB)
+})
+
+test('P1 modes: time_attack sprint, multi-word solve, word:skip cooldown, and one_stroke round-trip', () => {
+  const clock = new FakeClock(500_000)
+  const privateBySocket = new Map<string, PrivatePlayerState>()
+  const engine = new MultiplayerEngine({
+    clock,
+    rng: makeRng(777),
+    tokenFactory: makeTokenFactory(),
+    skipCooldownMs: 2_000,
+    hooks: {
+      onPlayerPrivate: (socketId, state) => privateBySocket.set(socketId, state),
+    },
+  })
+
+  // One Stroke mode round-trip in create + updateSettings
+  const os = engine.createRoom('o1', 'OneStrokeHost', { mode: 'one_stroke', roundCount: 1, countdownMs: 0 })
+  assert.equal(os.ok, true)
+  if (!os.ok) return
+  assert.equal(os.room.settings.mode, 'one_stroke')
+  assert.equal(engine.updateSettings('o1', { mode: 'classic' }).ok, true)
+  assert.equal(engine.getRoomState(os.room.code)!.settings.mode, 'classic')
+  assert.equal(engine.updateSettings('o1', { mode: 'one_stroke' }).ok, true)
+  assert.equal(engine.getRoomState(os.room.code)!.settings.mode, 'one_stroke')
+
+  // Time Attack sprint
+  const ta = engine.createRoom('t1', 'Ari', {
+    mode: 'time_attack',
+    roundDurationSec: 30,
+    countdownMs: 1_000,
+  })
+  assert.equal(ta.ok, true)
+  if (!ta.ok) return
+  const code = ta.room.code
+  assert.equal(ta.room.totalRounds, 1)
+  assert.equal(engine.joinRoom('t2', code, 'Sam').ok, true)
+  engine.setModelReady('t1', true)
+  engine.setModelReady('t2', true)
+
+  // Match start skips WORD_SELECTION straight to COUNTDOWN with disjoint words dealt
+  const started = engine.startMatch('t1')
+  assert.equal(started.ok, true)
+  assert.equal(engine.getRoomState(code)!.phase, 'COUNTDOWN')
+  const t1Word1 = privateBySocket.get('t1')!.selectedWord!
+  const t2Word1 = privateBySocket.get('t2')!.selectedWord!
+  assert.ok(t1Word1 && t2Word1)
+  assert.notEqual(t1Word1.id, t2Word1.id)
+
+  // Enter DRAWING
+  clock.advanceBy(1_000)
+  assert.equal(engine.getRoomState(code)!.phase, 'DRAWING')
+
+  // Solve word 1 at tick 1 -> +100 pts, solvedCount=1, immediate next unique word
+  const solve1 = engine.submitGuess('t1', { round: 1, tick: 1, categoryId: t1Word1.id, confidence: 0.9 })
+  assert.equal(solve1.ok, true)
+  if (!solve1.ok) return
+  assert.equal(solve1.matched, true)
+  assert.equal(solve1.points, 100)
+  assert.ok(solve1.nextWord && solve1.nextWord.id !== t1Word1.id && solve1.nextWord.id !== t2Word1.id)
+  const t1Word2 = privateBySocket.get('t1')!.selectedWord!
+  assert.equal(t1Word2.id, solve1.nextWord.id)
+
+  // Cannot double-score a second word on the same tick 1
+  const sameTick = engine.submitGuess('t1', { round: 1, tick: 1, categoryId: t1Word2.id, confidence: 0.9 })
+  assert.equal(sameTick.ok, false)
+  if (!sameTick.ok) assert.equal(sameTick.code, 'STALE_TICK')
+
+  // Next tick (tick 2) scores word 2 cleanly
+  clock.advanceBy(500)
+  const solve2 = engine.submitGuess('t1', { round: 1, tick: 2, categoryId: t1Word2.id, confidence: 0.9 })
+  assert.equal(solve2.ok && solve2.matched && solve2.points === 100, true)
+  const t1Word3 = privateBySocket.get('t1')!.selectedWord!
+  assert.notEqual(t1Word3.id, t1Word2.id)
+
+  // word:skip deals a new unique word with 0 points, then enforces 2s cooldown
+  const skip1 = engine.skipWord('t2', { round: 1 })
+  assert.equal(skip1.ok, true)
+  if (!skip1.ok) return
+  assert.notEqual(skip1.nextWord.id, t2Word1.id)
+  assert.equal(privateBySocket.get('t2')!.selectedWord!.id, skip1.nextWord.id)
+
+  const skipTooFast = engine.skipWord('t2', { round: 1 })
+  assert.equal(skipTooFast.ok, false)
+  if (!skipTooFast.ok) assert.equal(skipTooFast.code, 'SKIP_COOLDOWN')
+
+  clock.advanceBy(2_000)
+  const skip2 = engine.skipWord('t2', { round: 1 })
+  assert.equal(skip2.ok, true)
+  if (skip2.ok) assert.notEqual(skip2.nextWord.id, skip1.nextWord.id)
+
+  // Sprint timer expiry -> straight to GAME_RESULTS leaderboard
+  clock.advanceBy(27_500)
+  const ended = engine.getRoomState(code)!
+  assert.equal(ended.phase, 'GAME_RESULTS')
+  assert.equal(ended.leaderboard[0].name, 'Ari')
+  assert.equal(ended.leaderboard[0].score, 200)
+  assert.equal(ended.leaderboard[0].solvedCount, 2)
+  assert.equal(ended.leaderboard[1].name, 'Sam')
+  assert.equal(ended.leaderboard[1].score, 0)
+  assert.equal(ended.leaderboard[1].solvedCount, 0)
+
+  // word:skip rejected outside DRAWING / classic
+  assert.equal(engine.skipWord('t1', { round: 1 }).ok, false)
+
+  engine.dispose()
+  assert.equal(clock.pendingCount(), 0)
+})
+
+test('P1 mode battle_royale: 24-player shrinking timers, unsolved & slowest-tick elimination, tie fairness, spectators, and survivor ranking', () => {
+  const clock = new FakeClock(600_000)
+  const privateBySocket = new Map<string, PrivatePlayerState>()
+  const engine = new MultiplayerEngine({
+    clock,
+    rng: makeRng(8888),
+    tokenFactory: makeTokenFactory(),
+    hooks: {
+      onPlayerPrivate: (socketId, state) => privateBySocket.set(socketId, state),
+    },
+  })
+
+  const created = engine.createRoom('b1', 'B1', {
+    mode: 'battle_royale',
+    roundDurationSec: 60,
+    roundCount: 10,
+    wordSelectionMs: 5_000,
+    countdownMs: 0,
+    roundResultsMs: 1_000,
+  })
+  assert.equal(created.ok, true)
+  if (!created.ok) return
+  const code = created.room.code
+  engine.setModelReady('b1', true)
+  for (let i = 2; i <= 24; i++) {
+    assert.equal(engine.joinRoom(`b${i}`, code, `B${i}`).ok, true)
+    engine.setModelReady(`b${i}`, true)
+  }
+
+  assert.equal(engine.startMatch('b1').ok, true)
+
+  // Round 1 (60s = 120 ticks): 16 solve, 8 miss -> timeout eliminates all 8 unsolved
+  assert.equal(engine.getRoomState(code)!.totalTicks, 120)
+  for (let i = 1; i <= 24; i++) {
+    const offer = privateBySocket.get(`b${i}`)!.offers![0]
+    assert.equal(engine.selectWord(`b${i}`, { round: 1, categoryId: offer.id }).ok, true)
+  }
+  assert.equal(engine.getRoomState(code)!.phase, 'DRAWING')
+  for (let i = 1; i <= 16; i++) {
+    const target = privateBySocket.get(`b${i}`)!.selectedWord!
+    assert.equal(engine.submitGuess(`b${i}`, { round: 1, tick: 1, categoryId: target.id, confidence: 0.9 }).ok, true)
+  }
+  clock.advanceBy(60_000)
+  const r1 = engine.getRoomState(code)!
+  assert.equal(r1.phase, 'ROUND_RESULTS')
+  assert.equal(r1.players.filter(p => !p.eliminated).length, 16)
+  assert.equal(r1.players.filter(p => p.eliminated && p.eliminatedRound === 1).length, 8)
+
+  // Round 2 (50s = 100 ticks): eliminated players get no offers & cannot select/guess; all 16 alive solve -> slowest 25% (4) eliminated
+  clock.advanceBy(1_000)
+  const r2Start = engine.getRoomState(code)!
+  assert.equal(r2Start.phase, 'WORD_SELECTION')
+  assert.equal(r2Start.round, 2)
+  assert.equal(r2Start.totalTicks, 100)
+  assert.equal(privateBySocket.get('b17')!.offers, undefined)
+  const elimSelect = engine.selectWord('b17', { round: 2, categoryId: 0 })
+  assert.equal(elimSelect.ok, false)
+  if (!elimSelect.ok) assert.equal(elimSelect.code, 'PLAYER_ELIMINATED')
+
+  for (let i = 1; i <= 16; i++) {
+    const offer = privateBySocket.get(`b${i}`)!.offers![0]
+    assert.equal(engine.selectWord(`b${i}`, { round: 2, categoryId: offer.id }).ok, true)
+  }
+  assert.equal(engine.getRoomState(code)!.phase, 'DRAWING')
+
+  const elimGuess = engine.submitGuess('b17', { round: 2, tick: 1, categoryId: 0, confidence: 0.9 })
+  assert.equal(elimGuess.ok, false)
+  if (!elimGuess.ok) assert.equal(elimGuess.code, 'PLAYER_ELIMINATED')
+
+  // Players 1..12 solve at tick 1, players 13..16 solve at tick 4 (slowest 4)
+  for (let i = 1; i <= 12; i++) {
+    const target = privateBySocket.get(`b${i}`)!.selectedWord!
+    assert.equal(engine.submitGuess(`b${i}`, { round: 2, tick: 1, categoryId: target.id, confidence: 0.9 }).ok, true)
+  }
+  clock.advanceBy(1_500) // tick 4
+  for (let i = 13; i <= 16; i++) {
+    const target = privateBySocket.get(`b${i}`)!.selectedWord!
+    assert.equal(engine.submitGuess(`b${i}`, { round: 2, tick: 4, categoryId: target.id, confidence: 0.9 }).ok, true)
+  }
+  const r2End = engine.getRoomState(code)!
+  assert.equal(r2End.phase, 'ROUND_RESULTS')
+  assert.equal(r2End.players.filter(p => !p.eliminated).length, 12)
+  for (let i = 13; i <= 16; i++) {
+    const p = r2End.players.find(pl => pl.name === `B${i}`)!
+    assert.equal(p.eliminated, true)
+    assert.equal(p.eliminatedRound, 2)
+  }
+
+  // Round 3 (40s = 80 ticks): all 12 tie on tick 1 -> fair tie: NOBODY eliminated!
+  clock.advanceBy(1_000)
+  assert.equal(engine.getRoomState(code)!.totalTicks, 80)
+  for (let i = 1; i <= 12; i++) {
+    const offer = privateBySocket.get(`b${i}`)!.offers![0]
+    engine.selectWord(`b${i}`, { round: 3, categoryId: offer.id })
+  }
+  for (let i = 1; i <= 12; i++) {
+    const target = privateBySocket.get(`b${i}`)!.selectedWord!
+    engine.submitGuess(`b${i}`, { round: 3, tick: 1, categoryId: target.id, confidence: 0.95 })
+  }
+  assert.equal(engine.getRoomState(code)!.players.filter(p => !p.eliminated).length, 12)
+
+  // Round 4 (30s = 60 ticks): ZERO players solve -> timeout keeps all 12 alive!
+  clock.advanceBy(1_000)
+  assert.equal(engine.getRoomState(code)!.totalTicks, 60)
+  for (let i = 1; i <= 12; i++) {
+    const offer = privateBySocket.get(`b${i}`)!.offers![0]
+    engine.selectWord(`b${i}`, { round: 4, categoryId: offer.id })
+  }
+  clock.advanceBy(30_000)
+  assert.equal(engine.getRoomState(code)!.phase, 'ROUND_RESULTS')
+  assert.equal(engine.getRoomState(code)!.players.filter(p => !p.eliminated).length, 12)
+
+  // Round 5 (20s = 40 ticks): only B1 solves -> 11 eliminated -> straight to GAME_RESULTS crowning B1!
+  clock.advanceBy(1_000)
+  assert.equal(engine.getRoomState(code)!.totalTicks, 40)
+  for (let i = 1; i <= 12; i++) {
+    const offer = privateBySocket.get(`b${i}`)!.offers![0]
+    engine.selectWord(`b${i}`, { round: 5, categoryId: offer.id })
+  }
+  const b1Target = privateBySocket.get('b1')!.selectedWord!
+  assert.equal(engine.submitGuess('b1', { round: 5, tick: 1, categoryId: b1Target.id, confidence: 0.9 }).ok, true)
+  clock.advanceBy(20_000)
+
+  const finalState = engine.getRoomState(code)!
+  assert.equal(finalState.phase, 'GAME_RESULTS')
+  assert.equal(finalState.leaderboard.length, 24)
+  assert.equal(finalState.leaderboard[0].name, 'B1')
+  assert.equal(finalState.leaderboard[0].rank, 1)
+  assert.equal(finalState.leaderboard[0].eliminated, false)
+  // B2..B12 eliminated R5 tied at rank 2
+  assert.equal(finalState.leaderboard[1].rank, 2)
+  assert.equal(finalState.leaderboard[11].rank, 2)
+  assert.equal(finalState.leaderboard[11].eliminatedRound, 5)
+  // B13..B16 eliminated R2 tied at rank 13
+  assert.equal(finalState.leaderboard[12].rank, 13)
+  assert.equal(finalState.leaderboard[15].rank, 13)
+  assert.equal(finalState.leaderboard[15].eliminatedRound, 2)
+  // B17..B24 eliminated R1 tied at rank 17
+  assert.equal(finalState.leaderboard[16].rank, 17)
+  assert.equal(finalState.leaderboard[23].rank, 17)
+  assert.equal(finalState.leaderboard[23].eliminatedRound, 1)
+
+  engine.dispose()
+  assert.equal(clock.pendingCount(), 0)
+})
+
+test('P1 mode battle_royale ends as soon as leavers leave at most one contender, in every live phase', () => {
+  for (const phase of ['WORD_SELECTION', 'COUNTDOWN', 'DRAWING', 'ROUND_RESULTS'] as const) {
+    const clock = new FakeClock(700_000)
+    const privateBySocket = new Map<string, PrivatePlayerState>()
+    const engine = new MultiplayerEngine({
+      clock,
+      rng: makeRng(99),
+      tokenFactory: makeTokenFactory(),
+      hooks: { onPlayerPrivate: (socketId, state) => privateBySocket.set(socketId, state) },
+    })
+    const created = engine.createRoom('a', 'Ari', {
+      mode: 'battle_royale',
+      wordSelectionMs: 5_000,
+      countdownMs: 1_000,
+      roundResultsMs: 1_000,
+    })
+    assert.ok(created.ok)
+    const code = created.room.code
+    for (const id of ['b', 'c']) assert.ok(engine.joinRoom(id, code, id).ok)
+    for (const id of ['a', 'b', 'c']) engine.setModelReady(id, true)
+    assert.ok(engine.startMatch('a').ok)
+
+    if (phase !== 'WORD_SELECTION') clock.advanceBy(5_000)
+    if (phase === 'DRAWING' || phase === 'ROUND_RESULTS') clock.advanceBy(1_000)
+    if (phase === 'ROUND_RESULTS') clock.advanceBy(60_000)
+    assert.equal(engine.getRoomState(code)!.phase, phase)
+
+    engine.leaveRoom('b')
+    assert.equal(engine.getRoomState(code)!.phase, phase, 'two contenders keep playing')
+    engine.leaveRoom('c')
+
+    const done = engine.getRoomState(code)!
+    assert.equal(done.phase, 'GAME_RESULTS', `last leaver during ${phase} ends the match`)
+    assert.deepEqual(done.leaderboard.filter(p => p.rank === 1).map(p => p.name), ['Ari'])
+    engine.dispose()
+    assert.equal(clock.pendingCount(), 0)
+  }
 })

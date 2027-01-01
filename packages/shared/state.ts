@@ -11,10 +11,20 @@ export const GAME_PHASES = [
 
 export type GamePhase = (typeof GAME_PHASES)[number]
 
+export const GAME_MODES = [
+  'classic',
+  'time_attack',
+  'one_stroke',
+  'battle_royale',
+] as const
+
+export type GameMode = (typeof GAME_MODES)[number]
+
 export const MIN_PLAYERS = 2
 export const MAX_PLAYERS = 32
 
 export type MatchSettings = {
+  mode: GameMode
   roundDurationSec: number
   roundCount: number
   wordSelectionMs: number
@@ -31,12 +41,18 @@ export const MATCH_SETTINGS_BOUNDS = {
 } as const
 
 export const DEFAULT_MATCH_SETTINGS: Readonly<MatchSettings> = Object.freeze({
+  mode: 'classic',
   roundDurationSec: 60,
   roundCount: 10,
   wordSelectionMs: 10_000,
   countdownMs: 3_000,
   roundResultsMs: 4_000,
 })
+
+export function roundDurationForRound(settings: MatchSettings, round: number): number {
+  if (settings.mode !== 'battle_royale') return settings.roundDurationSec
+  return Math.max(15, settings.roundDurationSec - Math.max(0, round - 1) * 10)
+}
 
 export function totalTicksForDuration(roundDurationSec: number): number {
   return Math.round((roundDurationSec * 1000) / tickMs)
@@ -53,6 +69,9 @@ export type PublicPlayerState = {
   solved: boolean
   solvedTick: number | null
   roundPoints: number
+  eliminated: boolean
+  eliminatedRound: number | null
+  solvedCount: number
 }
 
 export type RoundPlayerSummary = {
@@ -63,6 +82,7 @@ export type RoundPlayerSummary = {
   solvedTick: number | null
   roundPoints: number
   totalScore: number
+  eliminated?: boolean
 }
 
 export type RoundSummary = {
@@ -76,6 +96,9 @@ export type LeaderboardEntry = {
   name: string
   score: number
   rank: number
+  eliminated?: boolean
+  eliminatedRound?: number | null
+  solvedCount?: number
 }
 
 export type PublicRoomState = {

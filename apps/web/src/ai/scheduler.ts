@@ -21,6 +21,78 @@ export type SchedulerClock = {
   yieldToMain?: () => Promise<void>
 }
 
+export type AiGuessChatKind = 'guess' | 'thinking' | 'matched' | 'system'
+
+export type AiGuessChatEntry = {
+  id: string
+  tick: number
+  timestamp: number
+  kind: AiGuessChatKind
+  label?: string
+  confidence?: number
+  text: string
+}
+
+export const MAX_AI_CHAT_ENTRIES = 120
+
+export type FormatAiGuessEntryParams = {
+  tick: number
+  label: string
+  confidence: number
+  qualifies: boolean
+  timestamp?: number
+}
+
+let chatEntrySeq = 0
+
+function nextChatId(prefix: string, tick: number): string {
+  return `${prefix}-${tick}-${++chatEntrySeq}`
+}
+
+export function appendAiChatEntry(
+  log: readonly AiGuessChatEntry[],
+  entry: AiGuessChatEntry,
+): readonly AiGuessChatEntry[] {
+  const next = [...log, entry]
+  return next.length > MAX_AI_CHAT_ENTRIES
+    ? next.slice(next.length - MAX_AI_CHAT_ENTRIES)
+    : next
+}
+
+export function formatAiGuessEntry(params: FormatAiGuessEntryParams): AiGuessChatEntry {
+  const { tick, label, confidence, qualifies, timestamp = Date.now() } = params
+  return {
+    id: nextChatId(qualifies ? 'guess' : 'think', tick),
+    tick,
+    timestamp,
+    kind: qualifies ? 'guess' : 'thinking',
+    label,
+    confidence,
+    text: qualifies ? `Is it a ${label}?` : `Hmm… maybe ${label}?`,
+  }
+}
+
+function makeSystemEntry(tick: number, text: string): AiGuessChatEntry {
+  return {
+    id: nextChatId('sys', tick),
+    tick,
+    timestamp: Date.now(),
+    kind: 'system',
+    text,
+  }
+}
+
+function topPrediction(scores: Float32Array): { id: number; confidence: number } | null {
+  if (scores.length !== categories.length) return null
+  let id = 0
+  for (let i = 0; i < scores.length; i++) {
+    const value = scores[i]
+    if (!Number.isFinite(value) || value < 0 || value > 1) return null
+    if (value > scores[id]) id = i
+  }
+  return { id, confidence: scores[id] }
+}
+
 export type DisplayedGuess = Guess & {
   label: string
 }
@@ -41,6 +113,7 @@ export type SchedulerState = {
   inferenceCount: number
   skippedCount: number
   discardedCount: number
+  chatLog: readonly AiGuessChatEntry[]
 }
 
 export type InferenceSchedulerOptions = {
@@ -113,11 +186,16 @@ export class InferenceScheduler {
       inferenceCount: 0,
       skippedCount: 0,
       discardedCount: 0,
+      chatLog: [],
     }
   }
 
   getState(): SchedulerState {
-    return { ...this.state, top5: [...this.state.top5] }
+    return {
+      ...this.state,
+      top5: [...this.state.top5],
+      chatLog: [...this.state.chatLog],
+    }
   }
 
   setMode(mode: PreprocessMode): void {
@@ -159,6 +237,10 @@ export class InferenceScheduler {
       qualifyingGuess: null,
       suppressedDuplicate: false,
       top5: [],
+      chatLog: appendAiChatEntry(
+        this.state.chatLog,
+        makeSystemEntry(this.tick, 'Canvas cleared'),
+      ),
     }
     this.emitState()
   }
@@ -291,10 +373,24 @@ export class InferenceScheduler {
   private applyQualification(scores: Float32Array, currentTick: number): void {
     const guess = bestGuess(scores, currentTick)
     if (!guess) {
+      const top = topPrediction(scores)
+      const nextChatLog = top
+        ? appendAiChatEntry(
+            this.state.chatLog,
+            formatAiGuessEntry({
+              tick: currentTick,
+              label: categories[top.id] ?? `#${top.id}`,
+              confidence: top.confidence,
+              qualifies: false,
+            }),
+          )
+        : this.state.chatLog
+
       this.state = {
         ...this.state,
         qualifyingGuess: null,
         suppressedDuplicate: false,
+        chatLog: nextChatLog,
       }
       this.emitState()
       return
@@ -305,11 +401,22 @@ export class InferenceScheduler {
       label: categories[guess.id] ?? `#${guess.id}`,
     }
 
+    const nextChatLog = appendAiChatEntry(
+      this.state.chatLog,
+      formatAiGuessEntry({
+        tick: currentTick,
+        label: enriched.label,
+        confidence: enriched.confidence,
+        qualifies: true,
+      }),
+    )
+
     if (enriched.id === this.lastDisplayedCategoryId) {
       this.state = {
         ...this.state,
         qualifyingGuess: enriched,
         suppressedDuplicate: true,
+        chatLog: nextChatLog,
       }
       this.emitState()
       return
@@ -321,6 +428,7 @@ export class InferenceScheduler {
       displayedGuess: enriched,
       qualifyingGuess: enriched,
       suppressedDuplicate: false,
+      chatLog: nextChatLog,
     }
     this.emitState()
     this.onGuess?.(enriched)

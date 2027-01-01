@@ -2,7 +2,7 @@
 
 Everyone draws. Each device guesses its own sketch with DoodleNet. A successful match earns more points the earlier it happens.
 
-**Classic prototype** — Draw a prompt and ask the on-device DoodleNet model to guess it. The model uses the 345 bundled categories; sketches stay in the browser. `/preview/play` contains the multiplayer room flow and synchronized Classic rounds.
+**Status** — DoodleNet inference, 2–32 player rooms, scoring and four modes work end to end in the developer preview. Run `npm run server` and `npm run dev`, then open `/preview/play` in two tabs. `/preview/inference` shows the AI and its live guess chat without a server. The finished home, lobby, drawing and results screens are not wired into the live game yet.
 
 ## Start independently
 

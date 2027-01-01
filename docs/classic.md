@@ -6,4 +6,12 @@
 - A 60-second round has 120 synchronized 500 ms ticks. Ignore blank canvases. Choose only the highest probability across all labels. Accept at least 70% before tick 60 and at least 35% from tick 60 through 120. Recheck cached probabilities even without new ink. Suppress consecutive duplicate displays.
 - Server checks player, round, tick, confidence and private target. Lock each player's first correct guess. Proposed points are 100 + round(400 × (120 − tick) / 120). Equal ticks score equally. Misses earn zero. Finish when everyone succeeds or time expires. Highest total after ten rounds wins.
 - Client predictions can be tampered with. Treat scores as casual. Never stream canvas images for inference.
-- After Classic works on phones, consider Blind Race, Battle Royale, One Stroke, Minimalist, Time Attack, AI vs Humans, Telephone, Fool the AI and Co-op.
+- After Classic works on phones, consider Blind Race, Minimalist, AI vs Humans, Telephone, Fool the AI and Co-op.
+
+## Other modes
+
+The host picks the mode in the lobby. Unless noted, Classic rules apply.
+
+- **One Stroke** — One continuous stroke per attempt. Clear to try again. The client enforces this, not the server.
+- **Time Attack** — One round with no word selection. Each match is worth 100 points and deals a new private word. Skip a word at most once every 2 seconds.
+- **Battle Royale** — Rounds shrink by 10 seconds, down to 15. If some players miss, they are out. If everyone matches, the slowest quarter is out, including ties, unless that would remove everyone. If nobody matches, nobody is out. The match ends with one player left or after the last round. Survivors rank first, then later eliminations, then points.
