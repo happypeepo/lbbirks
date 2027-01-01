@@ -298,14 +298,17 @@ test('SyncedInferenceDriver syncs to server ticks, re-evaluates threshold drop o
   await driver.pollTick()
   assert.equal(classifyCalls, 0)
 
-  // Tick 2 runs model once; 0.45 < 0.70 so no qualifying guess yet
+  // Tick 2 runs model once; 0.45 < 0.70 so no qualifying guess yet, but live AI chat logs 'thinking'
   currentTick = 2
   await driver.pollTick()
   assert.equal(classifyCalls, 1)
   assert.equal(emitted.length, 0)
   assert.equal(driver.getState().threshold, 0.70)
+  assert.equal(driver.getState().chatLog.length, 1)
+  assert.equal(driver.getState().chatLog[0].kind, 'thinking')
+  assert.equal(driver.getState().chatLog[0].label, 'sun')
 
-  // Tick 60 (halfway threshold drops to 35%): unchanged canvas skips model re-run AND immediately qualifies!
+  // Tick 60 (halfway threshold drops to 35%): unchanged canvas skips model re-run AND immediately qualifies + logs 'guess'!
   currentTick = 60
   await driver.pollTick()
   assert.equal(classifyCalls, 1)
@@ -313,14 +316,21 @@ test('SyncedInferenceDriver syncs to server ticks, re-evaluates threshold drop o
   assert.equal(emitted[0].id, 6)
   assert.equal(emitted[0].tick, 60)
   assert.equal(driver.getState().displayedGuess?.label, 'sun')
+  assert.equal(driver.getState().chatLog.length, 2)
+  assert.equal(driver.getState().chatLog[1].kind, 'guess')
 
-  // Tick 61 with same unchanged fingerprint suppresses BOTH duplicate displayedGuess AND duplicate network submission
+  // Tick 61 with same unchanged fingerprint suppresses duplicate displayedGuess & network submit, while chat keeps pulsing every 500ms!
   const prevDisplayed = driver.getState().displayedGuess
   currentTick = 61
   await driver.pollTick()
   assert.equal(classifyCalls, 1)
   assert.equal(driver.getState().displayedGuess, prevDisplayed)
   assert.equal(emitted.length, 1)
+  assert.equal(driver.getState().chatLog.length, 3)
+
+  // appendChatEntry records matched bubbles and clearCanvasCache records a system message
+  driver.appendChatEntry('Matched "sun"! +300 pts', 'matched', { tick: 61, label: 'sun', confidence: 0.45 })
+  assert.equal(driver.getState().chatLog.at(-1)?.kind, 'matched')
 
   // New ink (changed fingerprint) triggers a fresh classification and submission
   const drawnPixels2 = new Uint8ClampedArray(drawnPixels)
@@ -355,9 +365,10 @@ test('SyncedInferenceDriver syncs to server ticks, re-evaluates threshold drop o
   await yieldPending
   assert.equal(disposedClassifyCalls, 0)
 
-  // Clear mid-flight discards stale result
+  // Clear mid-flight discards stale result and logs system message
   driver.clearCanvasCache()
   assert.equal(driver.getState().displayedGuess, null)
+  assert.equal(driver.getState().chatLog.at(-1)?.kind, 'system')
   let releaseInFlight!: () => void
   const blocker = new Promise<void>(resolve => {
     releaseInFlight = resolve
@@ -383,9 +394,10 @@ test('SyncedInferenceDriver syncs to server ticks, re-evaluates threshold drop o
   await inflight
   assert.equal(emitted.length, countBefore)
 
-  // resetRound allows tick 1 again for next round with custom totalTicks
+  // resetRound allows tick 1 again for next round with custom totalTicks and clears chatLog
   totalTicks = 30
   driver.resetRound(totalTicks)
+  assert.equal(driver.getState().chatLog.length, 0)
   currentTick = 1
   nextScores[6] = 0.85
   await driver.pollTick()
@@ -448,4 +460,67 @@ test('RoomStore guards against stale reconnect races, caches storedSession, and 
   const pendingConnect = badStore.connect()
   badStore.dispose()
   await assert.rejects(pendingConnect, /disposed|ECONNREFUSED|xhr poll error|websocket error/i)
+})
+
+test('RoomStore supports Time Attack word:skip and rapid multi-word solve over real Socket.IO', { timeout: 10_000 }, async t => {
+  const server = createApp({
+    engine: {
+      disconnectGraceMs: 5_000,
+      emptyRoomTtlMs: 5_000,
+      skipCooldownMs: 100,
+    },
+  })
+  const url = await server.listen({ port: 0, host: '127.0.0.1' })
+  const stores: RoomStore[] = []
+  const makeStore = () => {
+    const store = new RoomStore({
+      url,
+      storage: null,
+      syncIntervalMs: 0,
+      syncBurstCount: 1,
+      socketOptions: { transports: ['websocket'] },
+    })
+    stores.push(store)
+    return store
+  }
+
+  t.after(async () => {
+    stores.forEach(s => s.dispose())
+    await server.close()
+  })
+
+  const s1 = makeStore()
+  const s2 = makeStore()
+  const created = await s1.createRoom('Ari', {
+    mode: 'time_attack',
+    roundDurationSec: 15,
+    countdownMs: 40,
+  })
+  assert.equal(created.ok, true)
+  if (!created.ok) return
+  assert.equal((await s2.joinRoom(created.room.code, 'Sam')).ok, true)
+  assert.equal((await s1.setModelReady(true)).ok, true)
+  assert.equal((await s2.setModelReady(true)).ok, true)
+  assert.equal((await s1.startMatch()).ok, true)
+
+  const [draw1] = await Promise.all([
+    waitForSnapshot(s1, s => s.room?.phase === 'DRAWING' && Boolean(s.privateState?.selectedWord)),
+    waitForSnapshot(s2, s => s.room?.phase === 'DRAWING' && Boolean(s.privateState?.selectedWord)),
+  ])
+  const word1 = draw1.privateState!.selectedWord!
+
+  // Solve word 1 -> immediately receives nextWord + score 100
+  const solve = await s1.submitGuess({ round: 1, tick: 1, categoryId: word1.id, confidence: 0.95 })
+  assert.equal(solve.ok && solve.matched && solve.points === 100 && Boolean(solve.nextWord), true)
+  if (!solve.ok || !solve.nextWord) return
+  assert.notEqual(solve.nextWord.id, word1.id)
+  assert.equal(s1.getSnapshot().privateState?.selectedWord?.id, solve.nextWord.id)
+
+  // Skip word -> receives another distinct word
+  const skipped = await s1.skipWord(1)
+  assert.equal(skipped.ok, true)
+  if (skipped.ok) {
+    assert.notEqual(skipped.nextWord.id, solve.nextWord.id)
+    assert.equal(s1.getSnapshot().privateState?.selectedWord?.id, skipped.nextWord.id)
+  }
 })

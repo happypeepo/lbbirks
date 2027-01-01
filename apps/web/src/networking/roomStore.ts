@@ -12,6 +12,7 @@ import type {
   ServerConfigEvent,
   ServerToClientEvents,
   WordSelectAck,
+  WordSkipAck,
 } from '../../../../packages/shared/protocol.ts'
 import type {
   MatchSettings,
@@ -413,20 +414,48 @@ export class RoomStore {
     return res
   }
 
+  async skipWord(round?: number): Promise<AckResult<WordSkipAck>> {
+    const activeRound = round ?? this.snapshot.room?.round ?? 0
+    const res = await this.emitAck<WordSkipAck>('word:skip', { round: activeRound })
+    if (res.ok) {
+      const prevPrivate = this.snapshot.privateState
+      if (prevPrivate && prevPrivate.round === res.round) {
+        this.updateSnapshot({
+          privateState: { ...prevPrivate, selectedWord: res.nextWord },
+          lastError: null,
+        })
+      } else {
+        this.updateSnapshot({ lastError: null })
+      }
+    } else {
+      this.updateSnapshot({ lastError: { code: res.code, message: res.message } })
+    }
+    return res
+  }
+
   async submitGuess(
     payload: GuessSubmitPayload,
     options?: { suppressRaceError?: boolean }
   ): Promise<AckResult<GuessSubmitAck>> {
     const res = await this.emitAck<GuessSubmitAck>('guess:submit', payload)
     if (res.ok) {
-      this.updateSnapshot({ lastError: null })
+      const prevPrivate = this.snapshot.privateState
+      if (res.nextWord && prevPrivate && prevPrivate.round === res.round) {
+        this.updateSnapshot({
+          privateState: { ...prevPrivate, selectedWord: res.nextWord },
+          lastError: null,
+        })
+      } else {
+        this.updateSnapshot({ lastError: null })
+      }
     } else {
       const benignRace =
         options?.suppressRaceError &&
         (res.code === 'INVALID_PHASE' ||
           res.code === 'ALREADY_SOLVED' ||
           res.code === 'STALE_ROUND' ||
-          res.code === 'STALE_TICK')
+          res.code === 'STALE_TICK' ||
+          res.code === 'PLAYER_ELIMINATED')
       if (!benignRace) {
         this.updateSnapshot({ lastError: { code: res.code, message: res.message } })
       }

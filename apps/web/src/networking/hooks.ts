@@ -93,6 +93,7 @@ export function useRoom() {
   const setReady = useCallback((ready: boolean) => store.setReady(ready), [store])
   const setModelReady = useCallback((modelReady: boolean) => store.setModelReady(modelReady), [store])
   const startMatch = useCallback(() => store.startMatch(), [store])
+  const skipWord = useCallback((round?: number) => store.skipWord(round), [store])
   const rematch = useCallback(() => store.rematch(), [store])
   const syncClock = useCallback(() => store.syncClock(), [store])
   const clearError = useCallback(() => store.clearError(), [store])
@@ -102,6 +103,7 @@ export function useRoom() {
     config: snap.config,
     room,
     code: room?.code ?? null,
+    mode: room?.settings.mode ?? 'classic',
     players: room?.players ?? [],
     hostId: room?.hostId ?? null,
     playerId: snap.playerId,
@@ -118,6 +120,7 @@ export function useRoom() {
     setReady,
     setModelReady,
     startMatch,
+    skipWord,
     rematch,
     syncClock,
     clearError,
@@ -130,9 +133,14 @@ export function useGameState() {
   const myPlayer: PublicPlayerState | null =
     room && snap.playerId ? room.players.find(p => p.id === snap.playerId) ?? null : null
   const isHost = Boolean(room && snap.playerId && room.hostId === snap.playerId)
+  const priv = snap.privateState
+  const selectedWord: Choice | null =
+    room && priv && priv.round === room.round ? priv.selectedWord ?? null : null
+  const aliveCount = room ? room.players.filter(p => !p.eliminated).length : 0
 
   return {
     phase: room?.phase ?? null,
+    mode: room?.settings.mode ?? 'classic',
     round: room?.round ?? 0,
     totalRounds: room?.totalRounds ?? 0,
     totalTicks: room?.totalTicks ?? 0,
@@ -141,9 +149,14 @@ export function useGameState() {
     roundSummary: room?.roundSummary ?? null,
     isHost,
     myPlayer,
+    selectedWord,
     solved: myPlayer?.solved ?? false,
     solvedTick: myPlayer?.solvedTick ?? null,
+    solvedCount: myPlayer?.solvedCount ?? 0,
     roundPoints: myPlayer?.roundPoints ?? 0,
+    eliminated: myPlayer?.eliminated ?? false,
+    eliminatedRound: myPlayer?.eliminatedRound ?? null,
+    aliveCount,
     lastSolved: snap.lastSolved,
   }
 }

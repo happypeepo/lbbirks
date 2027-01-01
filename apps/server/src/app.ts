@@ -11,6 +11,7 @@ import {
   validateRoomReconnect,
   validateRoomUpdateSettings,
   validateWordSelect,
+  validateWordSkip,
   type AckResult,
   type ClientToServerEvents,
   type RoomSessionAck,
@@ -180,6 +181,15 @@ export function createApp(options: AppOptions = {}) {
         return
       }
       reply(ack, engine.selectWord(socket.id, parsed.value))
+    })
+
+    socket.on('word:skip', (raw, ack) => {
+      const parsed = validateWordSkip(raw)
+      if (!parsed.ok) {
+        reply(ack, { ok: false, code: 'INVALID_PAYLOAD', message: parsed.message })
+        return
+      }
+      reply(ack, engine.skipWord(socket.id, parsed.value))
     })
 
     socket.on('guess:submit', (raw, ack) => {
