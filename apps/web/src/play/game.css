@@ -28,24 +28,22 @@ small{font-size:15px;font-weight:500}
 .tally{font-size:16px;font-variant-numeric:tabular-nums}
 
 .live.draw main,.live.choose main,.live.result main{padding-top:0}
-.arena{width:min(880px,96vw);grid-template:'head head' auto 'canvas tools' auto 'canvas side' 1fr/minmax(0,1fr) 270px;gap:12px 16px;padding:18px 18px 26px}
+.arena{width:min(880px,96vw);grid-template:'head head' auto 'canvas side' 1fr 'tools tools' auto/minmax(0,1fr) 270px;gap:10px 16px;padding:12px 18px 20px}
 .arena>.row{grid-area:head}
 /* The board brings its own toolbar; flattening its wrappers lets the arena place tools and canvas apart. */
 .board,.board .drawing-surface{display:contents}
 .board canvas,.lock{grid-area:canvas;place-self:start center;box-sizing:border-box;width:min(100%,512px,max(160px,100svh - 230px));aspect-ratio:1}
-.board .drawing-toolbar{grid-area:tools;width:auto;gap:6px}
-.board .drawing-toolbar button{flex:none;border:2px solid var(--ink);font-size:15px;font-weight:600}
-.board .drawing-toolbar .drawing-color{border-color:#fff}
+.board .drawing-toolbar{grid-area:tools}
 .lock{display:grid;z-index:1;place-items:end center;padding:12px;border-radius:12px;background:#18213b24;touch-action:none;font-weight:600}
 .lock{text-shadow:0 0 4px #fff,0 0 4px #fff,0 0 8px #fff}
-.side{grid-area:side;display:grid;grid-template-rows:auto auto minmax(0,1fr);gap:10px;min-height:0;position:relative}
-.arena .aichat-root{min-height:0;height:min(330px,max(150px,100svh - 480px));border:3px solid var(--ink);text-align:left}
+.side{grid-area:side;display:grid;grid-template-rows:auto minmax(0,1fr);gap:10px;min-height:0;position:relative}
+.arena .aichat-root{height:0;min-height:100%;border:3px solid var(--ink);text-align:left}
 
 @media(orientation:portrait){
  .live.game{align-items:center;padding:64px 0 24px}
  .live.home,.live.room{align-items:start;padding-top:0}
  .live.room main{gap:18px}
- .arena{grid-template:'head' auto 'tools' auto 'canvas' auto 'side' auto/minmax(0,1fr)}
+ .arena{grid-template:'head' auto 'canvas' auto 'tools' auto 'side' auto/minmax(0,1fr)}
  .arena h1{font-size:25px}
  .arena .aichat-root{min-height:100px;height:clamp(100px,18svh - 20px,190px)}
  .arena .aichat-header{display:none}
@@ -56,7 +54,7 @@ small{font-size:15px;font-weight:500}
  .live .arena{max-width:none;width:min(780px,100vw - 120px);grid-template:'canvas head' auto 'canvas tools' auto 'canvas side' 1fr/auto minmax(0,1fr)}
  .arena h1{font-size:clamp(16px,2.5vw,21px)}
  .board canvas,.lock{width:min(100svh - 62px,100vw - 370px)}
- .arena .aichat-root{height:auto;max-height:calc(100svh - 205px)}
+ .arena .aichat-root{height:auto;min-height:0;max-height:calc(100svh - 282px)}
  .stack{gap:9px}
  .people{max-height:34svh}
 }
@@ -140,10 +138,4 @@ small{font-size:15px;font-weight:500}
  .live .setup .picker{align-items:start}
  .live .setup .critter{align-self:center}
  .live .setup .row .key{font-size:15px;padding-inline:3px}
-}
-/* Phones: one row of tools that swipes sideways, so the canvas keeps the height. */
-@media(orientation:portrait) and (max-width:620px),(orientation:landscape) and (max-height:550px){
- .board .drawing-toolbar{display:flex;flex-wrap:nowrap;justify-content:start;min-width:0;padding:4px;overflow-x:auto;scrollbar-width:none}
- .board .drawing-tool-group{display:flex;flex:none;flex-wrap:nowrap}
- .board .drawing-toolbar button{padding:0 9px}
 }

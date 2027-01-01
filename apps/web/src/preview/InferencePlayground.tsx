@@ -230,12 +230,9 @@ export function InferencePlayground({ choice, onExit }: InferencePlaygroundProps
       <div className="inf-stage">
         <div className="inf-canvas-card">
           <div className="inf-canvas-wrap">
-            <Surface ref={pen} onInkChange={handleInkChange} />
+            <Surface ref={pen} onInkChange={handleInkChange} onClear={handleClear} />
           </div>
           <div className="inf-actions">
-            <button type="button" onClick={handleClear}>
-              Clear
-            </button>
             <button type="button" onClick={handleRestart}>
               Restart
             </button>

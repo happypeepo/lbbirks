@@ -1,5 +1,12 @@
 name: Checks
-on: [push, pull_request]
+# Pull requests get the fast checks. The browser suite takes about ten minutes, so it runs once, after the merge.
+on:
+  pull_request:
+  push:
+    branches: [main]
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:
@@ -24,5 +31,10 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run verify:model
-      - run: npx playwright install --with-deps chromium webkit
-      - run: npm run check
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - if: github.event_name == 'push'
+        run: npx playwright install --with-deps chromium webkit
+      - if: github.event_name == 'push'
+        run: npm run test:e2e

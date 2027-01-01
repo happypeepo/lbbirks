@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
+import { pickColor } from './pickColor.ts'
 
 async function countInkPixels(page: Page): Promise<number> {
   return page.locator('canvas').evaluate((canvas: HTMLCanvasElement) => {
@@ -59,15 +60,16 @@ test('drawing tools preserve ink, erase transparently, and keep clear undoable',
   const canvas = page.locator('canvas')
   await expect(canvas).toHaveAttribute('aria-label', 'Drawing area')
   await expect(page.getByRole('button', { name: 'Undo' })).toBeDisabled()
-  await page.getByRole('button', { name: 'Large brush' }).click()
-  await page.getByRole('button', { name: 'Burgundy ink' }).click()
+  await page.getByLabel('Brush size').fill('18')
+  await pickColor(page, 'Dark red')
   await drawAcrossCenter(page)
   const inkAfterDraw = await countInkPixels(page)
   expect(inkAfterDraw).toBeGreaterThan(100)
 
-  await page.getByRole('button', { name: 'Navy ink' }).click()
+  await pickColor(page, 'Dark blue')
   expect(await countInkPixels(page)).toBe(inkAfterDraw)
   await page.getByRole('button', { name: 'Eraser' }).click()
+  await page.getByLabel('Brush size').fill('27')
   await drawAcrossCenter(page)
   expect(await countInkPixels(page)).toBeLessThan(inkAfterDraw * 0.05)
 
