@@ -107,8 +107,8 @@ export function preprocessImageData(
     const bw = maxX - minX + 1
     const bh = maxY - minY + 1
     const floor = Math.min(options.minBboxSize ?? 28, Math.min(width, height))
-    // Quick, Draw! numpy_bitmap uses total_padding=48 on 256 (~12% per side).
-    const paddingRatio = options.paddingRatio ?? 0.12
+    // Quick, Draw! numpy_bitmap uses total_padding=48 on 256 (~10% per side around pixel ink bbox).
+    const paddingRatio = options.paddingRatio ?? 0.1
     const baseSide = Math.max(bw, bh, floor)
     const side = baseSide * (1 + 2 * paddingRatio)
     const cx = (minX + maxX + 1) / 2
@@ -120,54 +120,128 @@ export function preprocessImageData(
   }
 
   const pixels = new Float32Array(MODEL_PIXEL_COUNT)
-  const stepX = cropW / MODEL_INPUT_SIZE
-  const stepY = cropH / MODEL_INPUT_SIZE
-  const cellArea = stepX * stepY
-  let maxVal = 0
 
-  // Exact fractional area-average resampling from source window to 28x28.
-  for (let oy = 0; oy < MODEL_INPUT_SIZE; oy++) {
-    const sy0 = cropY + oy * stepY
-    const sy1 = sy0 + stepY
-    const yStart = Math.max(0, Math.floor(sy0))
-    const yEnd = Math.min(height, Math.ceil(sy1))
+  if (mode === 'bbox') {
+    // 2x supersampled (56x56) area-average -> adaptive 4-neighbor cross dilation -> 28x28 box average.
+    // Restores Quick, Draw!'s ~1.47px stroke width on large drawings without blurring small drawings.
+    const grid = MODEL_INPUT_SIZE * 2
+    const subStepX = cropW / grid
+    const subStepY = cropH / grid
+    const subArea = subStepX * subStepY
+    const sub = new Float32Array(grid * grid)
+    let subMax = 0
 
-    for (let ox = 0; ox < MODEL_INPUT_SIZE; ox++) {
-      const sx0 = cropX + ox * stepX
-      const sx1 = sx0 + stepX
-      const xStart = Math.max(0, Math.floor(sx0))
-      const xEnd = Math.min(width, Math.ceil(sx1))
+    for (let gy = 0; gy < grid; gy++) {
+      const sy0 = cropY + gy * subStepY
+      const sy1 = sy0 + subStepY
+      const yStart = Math.max(0, Math.floor(sy0))
+      const yEnd = Math.min(height, Math.ceil(sy1))
 
-      if (xStart >= xEnd || yStart >= yEnd) continue
+      for (let gx = 0; gx < grid; gx++) {
+        const sx0 = cropX + gx * subStepX
+        const sx1 = sx0 + subStepX
+        const xStart = Math.max(0, Math.floor(sx0))
+        const xEnd = Math.min(width, Math.ceil(sx1))
+        if (xStart >= xEnd || yStart >= yEnd) continue
 
-      let weightedInk = 0
-      for (let sy = yStart; sy < yEnd; sy++) {
-        const wy = Math.min(sy + 1, sy1) - Math.max(sy, sy0)
-        const rowOffset = sy * width * 4
-        for (let sx = xStart; sx < xEnd; sx++) {
-          const idx = rowOffset + sx * 4
-          const ink = pixelInk(data[idx], data[idx + 1], data[idx + 2], data[idx + 3])
-          if (ink === 0) continue
-          const wx = Math.min(sx + 1, sx1) - Math.max(sx, sx0)
-          weightedInk += ink * wx * wy
+        let weightedInk = 0
+        for (let sy = yStart; sy < yEnd; sy++) {
+          const wy = Math.min(sy + 1, sy1) - Math.max(sy, sy0)
+          const rowOffset = sy * width * 4
+          for (let sx = xStart; sx < xEnd; sx++) {
+            const idx = rowOffset + sx * 4
+            const ink = pixelInk(data[idx], data[idx + 1], data[idx + 2], data[idx + 3])
+            if (ink === 0) continue
+            const wx = Math.min(sx + 1, sx1) - Math.max(sx, sx0)
+            weightedInk += ink * wx * wy
+          }
+        }
+        const avg = weightedInk / subArea
+        sub[gy * grid + gx] = avg
+        if (avg > subMax) subMax = avg
+      }
+    }
+
+    const avgStep28 = (cropW + cropH) / (2 * MODEL_INPUT_SIZE)
+    const dilate = Math.max(0, Math.min(1, (avgStep28 - 8) / 6))
+    let work = sub
+
+    if (dilate > 0) {
+      const dilated = new Float32Array(grid * grid)
+      const boost = 1 + 0.2 * dilate
+      for (let y = 0; y < grid; y++) {
+        const row = y * grid
+        for (let x = 0; x < grid; x++) {
+          let best = sub[row + x]
+          if (x > 0) best = Math.max(best, sub[row + x - 1] * dilate)
+          if (x + 1 < grid) best = Math.max(best, sub[row + x + 1] * dilate)
+          if (y > 0) best = Math.max(best, sub[row - grid + x] * dilate)
+          if (y + 1 < grid) best = Math.max(best, sub[row + grid + x] * dilate)
+          const v = best * boost
+          dilated[row + x] = v > 1 ? 1 : v
         }
       }
-
-      const avg = weightedInk / cellArea
-      pixels[oy * MODEL_INPUT_SIZE + ox] = avg
-      if (avg > maxVal) maxVal = avg
+      work = dilated
+    } else if (subMax > 0 && subMax < 0.999) {
+      const peakGain = Math.min(1 / subMax, 3)
+      for (let i = 0; i < sub.length; i++) {
+        const v = sub[i] * peakGain
+        sub[i] = v > 1 ? 1 : v
+      }
     }
-  }
 
-  // Restore Quick, Draw! stroke density when downsampling thin canvas strokes (e.g. 10px lineWidth on 512px) to 28x28.
-  const avgStep = (stepX + stepY) / 2
-  const scaleGain = Math.min(Math.max(1, avgStep / 6), 3)
-  const peakGain = maxVal > 0 && maxVal < 0.999 ? Math.min(1 / maxVal, 3) : 1
-  const gain = Math.min(Math.max(scaleGain, peakGain), 3)
-  if (gain > 1.001) {
-    for (let i = 0; i < pixels.length; i++) {
-      const v = pixels[i] * gain
-      pixels[i] = v > 1 ? 1 : v
+    for (let oy = 0; oy < MODEL_INPUT_SIZE; oy++) {
+      const r0 = oy * 2 * grid
+      const r1 = r0 + grid
+      for (let ox = 0; ox < MODEL_INPUT_SIZE; ox++) {
+        const x0 = ox * 2
+        pixels[oy * MODEL_INPUT_SIZE + ox] =
+          (work[r0 + x0] + work[r0 + x0 + 1] + work[r1 + x0] + work[r1 + x0 + 1]) * 0.25
+      }
+    }
+  } else {
+    const stepX = cropW / MODEL_INPUT_SIZE
+    const stepY = cropH / MODEL_INPUT_SIZE
+    const cellArea = stepX * stepY
+    let maxVal = 0
+
+    for (let oy = 0; oy < MODEL_INPUT_SIZE; oy++) {
+      const sy0 = cropY + oy * stepY
+      const sy1 = sy0 + stepY
+      const yStart = Math.max(0, Math.floor(sy0))
+      const yEnd = Math.min(height, Math.ceil(sy1))
+
+      for (let ox = 0; ox < MODEL_INPUT_SIZE; ox++) {
+        const sx0 = cropX + ox * stepX
+        const sx1 = sx0 + stepX
+        const xStart = Math.max(0, Math.floor(sx0))
+        const xEnd = Math.min(width, Math.ceil(sx1))
+        if (xStart >= xEnd || yStart >= yEnd) continue
+
+        let weightedInk = 0
+        for (let sy = yStart; sy < yEnd; sy++) {
+          const wy = Math.min(sy + 1, sy1) - Math.max(sy, sy0)
+          const rowOffset = sy * width * 4
+          for (let sx = xStart; sx < xEnd; sx++) {
+            const idx = rowOffset + sx * 4
+            const ink = pixelInk(data[idx], data[idx + 1], data[idx + 2], data[idx + 3])
+            if (ink === 0) continue
+            const wx = Math.min(sx + 1, sx1) - Math.max(sx, sx0)
+            weightedInk += ink * wx * wy
+          }
+        }
+        const avg = weightedInk / cellArea
+        pixels[oy * MODEL_INPUT_SIZE + ox] = avg
+        if (avg > maxVal) maxVal = avg
+      }
+    }
+
+    if (maxVal > 0 && maxVal < 0.999) {
+      const peakGain = Math.min(1 / maxVal, 3)
+      for (let i = 0; i < pixels.length; i++) {
+        const v = pixels[i] * peakGain
+        pixels[i] = v > 1 ? 1 : v
+      }
     }
   }
 

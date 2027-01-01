@@ -181,7 +181,7 @@ test('preprocessImageData handles blank, transparent, opaque white, colored ink,
   for (const v of tOut.pixels) {
     assert.ok(Number.isFinite(v) && v >= 0 && v <= 1)
   }
-  assert.ok(tOut.pixels.some(v => v > 0.9))
+  assert.ok(tOut.pixels.some(v => v > 0.7))
 
   // Opaque white canvas with black stroke produces identical output to transparent canvas
   const opaque = createRaster(256, 256, [255, 255, 255, 255])
@@ -201,7 +201,7 @@ test('preprocessImageData handles blank, transparent, opaque white, colored ink,
   drawSegment(coloredTrans, 40, 128, 216, 128, 6, [20, 90, 255, 255])
   const ctOut = preprocessImageData(coloredTrans)
   assert.ok(ctOut)
-  assert.ok(ctOut.pixels.some(v => v > 0.9))
+  assert.ok(ctOut.pixels.some(v => v > 0.7))
 
   // Small drawing in top-left corner: bbox centers it while full keeps it squashed in corner
   const corner = createRaster(512, 512, [0, 0, 0, 0])
@@ -445,4 +445,133 @@ test('InferenceScheduler handles threshold drop, unchanged skip, blank reset, du
   assert.equal(scheduler.getState().discardedCount, 1)
   assert.equal(scheduler.getState().displayedGuess, null)
   assert.equal(emitted.length, 3)
+})
+
+test('DoodleNetRuntime dispose() during in-flight load and warmup error leak zero tensors', async () => {
+  await tf.setBackend('cpu')
+  await tf.ready()
+  const baseline = tf.memory().numTensors
+
+  // 1. Delayed IOHandler disposed before load completes -> zero leaked model weight tensors
+  let releaseLoad!: () => void
+  const baseHandler = createDiskModelIOHandler(MODEL_DIR)
+  const delayedHandler: tf.io.IOHandler = {
+    load: async () => {
+      await new Promise<void>(resolve => {
+        releaseLoad = resolve
+      })
+      return baseHandler.load!()
+    },
+  }
+
+  const runtime = new DoodleNetRuntime({
+    modelSource: delayedHandler,
+    preferredBackends: ['cpu'],
+    cacheKey: null,
+  })
+  const loadPromise = runtime.load()
+  // Allow selectBackend() to finish and enter delayedHandler.load()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  runtime.dispose()
+  releaseLoad()
+  const snap = await loadPromise
+  assert.equal(snap.status, 'idle')
+  assert.equal(tf.memory().numTensors, baseline)
+
+  // 2. Warmup failure (valid model loads weights cleanly, then warmup predict throws on [1,28,28,1]) -> zero leaked tensors
+  const mismatchedInputHandler: tf.io.IOHandler = {
+    load: async () => ({
+      format: 'layers-model',
+      modelTopology: {
+        keras_version: '2.2.4-tf',
+        backend: 'tensorflow',
+        model_config: {
+          class_name: 'Sequential',
+          config: {
+            name: 'warmup_fail_test',
+            layers: [
+              {
+                class_name: 'Dense',
+                config: {
+                  name: 'dense',
+                  trainable: true,
+                  dtype: 'float32',
+                  batch_input_shape: [null, 4],
+                  units: 2,
+                  activation: 'linear',
+                  use_bias: true,
+                },
+              },
+            ],
+          },
+        },
+      },
+      weightSpecs: [
+        { name: 'dense/kernel', shape: [4, 2], dtype: 'float32' },
+        { name: 'dense/bias', shape: [2], dtype: 'float32' },
+      ],
+      weightData: new Float32Array(10).buffer,
+    }),
+  }
+
+  const failingRuntime = new DoodleNetRuntime({
+    modelSource: mismatchedInputHandler,
+    preferredBackends: ['cpu'],
+    cacheKey: null,
+  })
+  const failSnap = await failingRuntime.load()
+  assert.equal(failSnap.status, 'error')
+  assert.ok(failSnap.error)
+  assert.equal(tf.memory().numTensors, baseline)
+  failingRuntime.dispose()
+})
+
+test('InferenceScheduler discards in-flight results on stop() or blank canvas and catches classify errors', async () => {
+  let activeRaster = createRaster(64, 64, [0, 0, 0, 0])
+  drawSegment(activeRaster, 10, 32, 54, 32, 4)
+
+  const emitted: DisplayedGuess[] = []
+  const errors: unknown[] = []
+  let resolveClassify!: (v: ClassificationResult) => void
+  let rejectClassify!: (err: Error) => void
+
+  const scheduler = new InferenceScheduler({
+    getSnapshot: () => activeRaster,
+    classify: () =>
+      new Promise<ClassificationResult>((resolve, reject) => {
+        resolveClassify = resolve
+        rejectClassify = reject
+      }),
+    onGuess: g => emitted.push(g),
+    onError: err => errors.push(err),
+    clock: createManualClock().clock,
+  })
+
+  // 1. Canvas becomes blank mid-flight -> late prediction must be discarded and never overwrite blank state
+  const step1 = scheduler.step()
+  assert.equal(scheduler.getState().inFlight, true)
+  activeRaster = createRaster(64, 64, [0, 0, 0, 0]) // canvas goes blank
+  await scheduler.step() // blank tick bumps epoch
+  resolveClassify(makeScores(6, 0.99))
+  await step1
+  assert.equal(scheduler.getState().isBlank, true)
+  assert.equal(scheduler.getState().displayedGuess, null)
+  assert.equal(scheduler.getState().discardedCount, 1)
+  assert.equal(emitted.length, 0)
+
+  // 2. stop() during in-flight + classify rejection -> discarded cleanly without unhandled rejection or onError
+  drawSegment(activeRaster, 10, 32, 54, 32, 4)
+  const step2 = scheduler.step()
+  scheduler.stop()
+  rejectClassify(new Error('DoodleNet model is not ready'))
+  await step2
+  assert.equal(scheduler.getState().discardedCount, 2)
+  assert.equal(errors.length, 0)
+
+  // 3. Active-epoch classify rejection -> caught cleanly and forwarded to onError
+  const step3 = scheduler.step()
+  rejectClassify(new Error('backend failure'))
+  await step3
+  assert.equal(errors.length, 1)
+  assert.equal(scheduler.getState().inFlight, false)
 })

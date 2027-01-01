@@ -48,6 +48,7 @@ export type InferenceSchedulerOptions = {
   classify: (pixels28x28: Float32Array) => Promise<ClassificationResult>
   onState?: (state: SchedulerState) => void
   onGuess?: (guess: DisplayedGuess) => void
+  onError?: (error: unknown) => void
   mode?: PreprocessMode
   intervalMs?: number
   totalTicks?: number
@@ -65,6 +66,7 @@ export class InferenceScheduler {
   private readonly classify: (pixels28x28: Float32Array) => Promise<ClassificationResult>
   private readonly onState?: (state: SchedulerState) => void
   private readonly onGuess?: (guess: DisplayedGuess) => void
+  private readonly onError?: (error: unknown) => void
   private readonly intervalMs: number
   private readonly totalTicks: number
   private readonly clock: SchedulerClock
@@ -85,6 +87,7 @@ export class InferenceScheduler {
     this.classify = options.classify
     this.onState = options.onState
     this.onGuess = options.onGuess
+    this.onError = options.onError
     this.mode = options.mode ?? 'bbox'
     this.intervalMs = options.intervalMs ?? tickMs
     this.totalTicks = options.totalTicks ?? roundTicks
@@ -134,6 +137,7 @@ export class InferenceScheduler {
   }
 
   stop(): void {
+    this.epoch++
     if (this.timer !== null) {
       this.clock.clearInterval(this.timer)
       this.timer = null
@@ -191,7 +195,8 @@ export class InferenceScheduler {
     const preprocessed = raw ? preprocessImageData(raw, { mode: this.mode }) : null
 
     if (!preprocessed) {
-      // Blank canvas clears cached predictions and never triggers inference.
+      // Blank canvas clears cached predictions, invalidates in-flight results, and never triggers inference.
+      this.epoch++
       this.lastFingerprint = null
       this.lastScores = null
       this.lastDisplayedCategoryId = null
@@ -270,6 +275,12 @@ export class InferenceScheduler {
         inferenceCount: this.state.inferenceCount + 1,
       }
       this.applyQualification(result.scores, currentTick)
+    } catch (err) {
+      if (capturedEpoch !== this.epoch) {
+        this.state = { ...this.state, discardedCount: this.state.discardedCount + 1 }
+      } else {
+        this.onError?.(err)
+      }
     } finally {
       this.inFlight = false
       this.state = { ...this.state, inFlight: false }

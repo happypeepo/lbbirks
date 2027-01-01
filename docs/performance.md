@@ -71,46 +71,54 @@ Measured with `node scripts/benchmark-doodlenet.mjs --only=quickdraw --per-categ
 
 ### 4.1 Progressive Stroke Completion (Standard 360×360 Placement on 512×512, `bbox` Mode)
 
+Updated with the scale-adaptive `56×56` 4-neighbor cross-dilation stroke-width normalization (`apps/web/src/ai/preprocess.ts`):
+
 | Stroke Completion | Top-1 Accuracy | Top-5 Accuracy | Classic Qualifying (`≥ 70%`, Ticks 1–59) | Classic Qualifying (`≥ 35%`, Ticks 60–120) |
 | --- | ---: | ---: | ---: | ---: |
-| **20%** | 0.8% | 2.4% | 0.5% | 0.8% |
-| **40%** | 4.8% | 14.4% | 1.6% | 3.5% |
-| **60%** | 19.5% | 37.3% | 6.9% | 13.9% |
-| **80%** | 44.3% | 69.3% | 21.1% | 37.3% |
-| **100%** | **64.3%** | **91.7%** | **36.3%** | **57.9%** |
+| **20%** | 0.3% | 2.4% | 0.0% | 0.3% |
+| **40%** | 4.3% | 11.5% | 2.1% | 3.5% |
+| **60%** | 24.3% | 44.5% | 8.8% | 17.6% |
+| **80%** | **58.4%** | **81.1%** | **39.2%** | **54.4%** |
+| **100%** | **83.7%** | **97.3%** | **65.9%** | **81.9%** |
 
-### 4.2 Small Corner Drawing Comparison (`120×120` = 23.4% Width Box at `(36, 36)` on `512×512`, 100% Completion)
+### 4.2 Preprocessing Ablation — Before vs. After Spatial Stroke-Width Normalization (375 Real Drawings)
+
+On `Surface.tsx` (`512×512`, `lineWidth: 10`), large `360×360` drawings initially downsampled strokes to only `~0.62 px` on the `28×28` grid (versus Quick, Draw!'s `1.47 px` training `line_diameter = 16` in `304`-space). Adding a `2×` supersampled (`56×56`) area-average pass with scale-adaptive 4-neighbor cross dilation (active only when `avgStep28 > 8` px/cell) before `2×2` box-averaging to `28×28` closed the stroke-width gap while keeping small drawings sharp:
+
+| Benchmark Slice (`bbox` Mode) | Before (28×28 Area-Avg + Gain) | After (56×56 Adaptive Cross-Dilate → 28×28) | Gain |
+| --- | ---: | ---: | ---: |
+| **360×360 @ 80% — Top-1 / Top-5** | 44.3% / 69.3% | **58.4% / 81.1%** | **+14.1 / +11.8 pp** |
+| **360×360 @ 80% — Qual `≥ 70%` / `≥ 35%`** | 21.1% / 37.3% | **39.2% / 54.4%** | **+18.1 / +17.1 pp** |
+| **360×360 @ 100% — Top-1 / Top-5** | 64.3% / 91.7% | **83.7% / 97.3%** | **+19.4 / +5.6 pp** |
+| **360×360 @ 100% — Qual `≥ 70%` / `≥ 35%`** | 36.3% / 57.9% | **65.9% / 81.9%** | **+29.6 / +24.0 pp** |
+| **Small 120×120 corner @ 100% — Top-1 / Top-5** | 77.9% / 95.7% | **77.9% / 96.5%** | **0.0 / +0.8 pp** |
+
+### 4.3 Small Corner Drawing Comparison (`120×120` = 23.4% Width Box at `(36, 36)` on `512×512`, 100% Completion)
 
 | Preprocessing Mode | Top-1 Accuracy | Top-5 Accuracy | Classic Qualifying (`≥ 70%`) | Classic Qualifying (`≥ 35%`) |
 | --- | ---: | ---: | ---: | ---: |
-| **`bbox` (default tight crop + pad)** | **77.9%** | **95.7%** | **57.6%** | **76.8%** |
-| **`full` (naive full-canvas resize)** | 1.3% | 4.0% | 0.0% | 0.3% |
+| **`bbox` (default tight crop + pad)** | **77.9%** | **96.5%** | **57.3%** | **74.9%** |
+| **`full` (naive full-canvas resize)** | 5.6% | 6.7% | 0.0% | 0.0% |
 
-### 4.3 Per-Category Breakdown at 100% Completion (Standard 360×360 Box, 25 Drawings Each)
+### 4.4 Per-Category Breakdown at 100% Completion (Standard 360×360 Box, 25 Drawings Each)
 
 | Category | Top-1 | Top-5 | Qual `≥ 70%` | Qual `≥ 35%` |
 | --- | ---: | ---: | ---: | ---: |
-| `sun` | 88.0% | 96.0% | 72.0% | 84.0% |
-| `umbrella` | 84.0% | 100.0% | 52.0% | 80.0% |
-| `eyeglasses` | 80.0% | 96.0% | 52.0% | 76.0% |
-| `cat` | 80.0% | 88.0% | 56.0% | 72.0% |
-| `fish` | 80.0% | 96.0% | 52.0% | 60.0% |
-| `clock` | 72.0% | 100.0% | 28.0% | 64.0% |
-| `bicycle` | 72.0% | 96.0% | 36.0% | 64.0% |
-| `apple` | 64.0% | 92.0% | 40.0% | 60.0% |
-| `star` | 60.0% | 88.0% | 28.0% | 52.0% |
-| `tree` | 56.0% | 100.0% | 52.0% | 56.0% |
-| `airplane` | 56.0% | 96.0% | 16.0% | 40.0% |
-| `smiley face` | 48.0% | 96.0% | 24.0% | 48.0% |
-| `house` | 44.0% | 76.0% | 24.0% | 40.0% |
-| `car` | 40.0% | 88.0% | 12.0% | 36.0% |
-| `guitar` | 40.0% | 68.0% | 0.0% | 36.0% |
-
-### 4.4 High-Impact Preprocessing Finding (Actionable Follow-Up)
-Compare **Section 4.1 (100% completion, 360×360 box)** vs **Section 4.2 (`bbox`, 120×120 box)**:
-- On the `120×120` drawings, `Surface.tsx`'s `lineWidth = 10 px` downsamples to **~1.88 px** on the `28×28` grid — closely matching Quick, Draw!'s training `line_diameter = 16` in `304`-space (**1.47 px** on `28×28`) — yielding **77.9% Top-1 / 95.7% Top-5 / 57.6% at ≥70% / 76.8% at ≥35%**!
-- On large `360×360` drawings, the same `lineWidth = 10 px` downsamples to **~0.62 px** on `28×28`. While `scaleGain` in `preprocess.ts` restores peak pixel intensity, it does not widen spatial stroke thickness from `0.62 px` to `~1.5 px`, leaving large drawings at **64.3% Top-1 / 36.3% at ≥70%**.
-- **Recommended optimization:** Adding a mild spatial stroke-width normalization (e.g., widening the sampling footprint / light separable tent filter when `avgStep > 8` px/cell) is projected to recover most of the **+13.6 pp Top-1 / +21.3 pp ≥70% accuracy gap** for large full-canvas drawings without touching `Surface.tsx`.
+| `star` | 100.0% | 100.0% | 96.0% | 100.0% |
+| `eyeglasses` | 92.0% | 100.0% | 80.0% | 92.0% |
+| `fish` | 92.0% | 96.0% | 80.0% | 92.0% |
+| `apple` | 88.0% | 100.0% | 76.0% | 88.0% |
+| `umbrella` | 88.0% | 100.0% | 80.0% | 84.0% |
+| `bicycle` | 88.0% | 92.0% | 64.0% | 88.0% |
+| `airplane` | 84.0% | 100.0% | 64.0% | 84.0% |
+| `cat` | 84.0% | 96.0% | 60.0% | 84.0% |
+| `sun` | 84.0% | 92.0% | 76.0% | 84.0% |
+| `tree` | 80.0% | 100.0% | 56.0% | 76.0% |
+| `guitar` | 80.0% | 96.0% | 68.0% | 76.0% |
+| `smiley face` | 80.0% | 96.0% | 52.0% | 76.0% |
+| `house` | 80.0% | 92.0% | 56.0% | 80.0% |
+| `car` | 72.0% | 100.0% | 36.0% | 64.0% |
+| `clock` | 64.0% | 100.0% | 44.0% | 60.0% |
 
 ---
 

@@ -75,9 +75,18 @@ function safeTensorCount(): number {
   }
 }
 
+function hasIndexedDb(): boolean {
+  try {
+    return typeof indexedDB !== 'undefined' && indexedDB !== null
+  } catch {
+    return false
+  }
+}
+
 export class DoodleNetRuntime {
   private model: LayersModel | null = null
   private loadPromise: Promise<ModelSnapshot> | null = null
+  private loadGeneration = 0
   private options: Required<ModelRuntimeOptions>
   private listeners = new Set<(snapshot: ModelSnapshot) => void>()
   private snapshot: ModelSnapshot
@@ -145,7 +154,7 @@ export class DoodleNetRuntime {
   }
 
   async load(overrideBackends?: readonly InferenceBackend[]): Promise<ModelSnapshot> {
-    if (this.loadPromise) return this.loadPromise
+    if (this.loadPromise && !overrideBackends) return this.loadPromise
     if (this.model && this.snapshot.status === 'ready' && !overrideBackends) {
       return this.getSnapshot()
     }
@@ -154,30 +163,36 @@ export class DoodleNetRuntime {
       this.options = { ...this.options, preferredBackends: overrideBackends }
     }
 
-    this.loadPromise = this.performLoad().finally(() => {
-      this.loadPromise = null
+    const gen = ++this.loadGeneration
+    const pending = this.performLoad(gen).finally(() => {
+      if (this.loadPromise === pending) {
+        this.loadPromise = null
+      }
     })
-    return this.loadPromise
+    this.loadPromise = pending
+    return pending
   }
 
-  private async performLoad(): Promise<ModelSnapshot> {
+  private async performLoad(gen: number): Promise<ModelSnapshot> {
     if (this.model) {
       this.model.dispose()
       this.model = null
     }
     this.update({ status: 'loading', error: null, cached: false })
 
+    let loadedModel: LayersModel | null = null
     try {
       const backend = await this.selectBackend(this.options.preferredBackends)
+      if (gen !== this.loadGeneration) return this.getSnapshot()
+
       const loadStart = nowMs()
-      let loadedModel: LayersModel | null = null
       let fromCache = false
 
       const canUseIndexedDb =
         typeof this.options.modelSource === 'string' &&
         typeof this.options.cacheKey === 'string' &&
         this.options.cacheKey.length > 0 &&
-        typeof indexedDB !== 'undefined'
+        hasIndexedDb()
 
       if (canUseIndexedDb && this.options.cacheKey) {
         try {
@@ -188,8 +203,19 @@ export class DoodleNetRuntime {
         }
       }
 
+      if (gen !== this.loadGeneration) {
+        loadedModel?.dispose()
+        loadedModel = null
+        return this.getSnapshot()
+      }
+
       if (!loadedModel) {
         loadedModel = await loadLayersModel(this.options.modelSource)
+        if (gen !== this.loadGeneration) {
+          loadedModel.dispose()
+          loadedModel = null
+          return this.getSnapshot()
+        }
         if (canUseIndexedDb && this.options.cacheKey) {
           loadedModel.save(this.options.cacheKey).catch(() => {
             // Best-effort cache write; ignore storage quota / private browsing errors.
@@ -199,9 +225,10 @@ export class DoodleNetRuntime {
 
       const loadMs = nowMs() - loadStart
       const warmupStart = nowMs()
+      const modelToWarm = loadedModel
       const warmupOut = tf.tidy(() => {
         const dummy = tf.zeros([1, MODEL_INPUT_SIZE, MODEL_INPUT_SIZE, 1], 'float32')
-        const pred = loadedModel.predict(dummy)
+        const pred = modelToWarm.predict(dummy)
         return Array.isArray(pred) ? pred[0] : pred
       })
       try {
@@ -211,7 +238,14 @@ export class DoodleNetRuntime {
       }
       const warmupMs = nowMs() - warmupStart
 
+      if (gen !== this.loadGeneration) {
+        loadedModel.dispose()
+        loadedModel = null
+        return this.getSnapshot()
+      }
+
       this.model = loadedModel
+      loadedModel = null
       return this.update({
         status: 'ready',
         backend,
@@ -221,6 +255,11 @@ export class DoodleNetRuntime {
         error: null,
       })
     } catch (err) {
+      if (loadedModel) {
+        loadedModel.dispose()
+        loadedModel = null
+      }
+      if (gen !== this.loadGeneration) return this.getSnapshot()
       const message = err instanceof Error ? err.message : String(err)
       return this.update({
         status: 'error',
@@ -271,10 +310,13 @@ export class DoodleNetRuntime {
   }
 
   dispose(): void {
+    this.loadGeneration++
+    this.loadPromise = null
     if (this.model) {
       this.model.dispose()
       this.model = null
     }
     this.update({ status: 'idle', backend: null, loadMs: null, warmupMs: null, cached: false, error: null })
+    this.listeners.clear()
   }
 }
