@@ -2,6 +2,10 @@
 
 Do the engineering for the teammate. Explain results in plain language, including how to open the preview and what to tap. Ask about a product decision only when it blocks progress. Never ask someone to debug a stack trace or write a test for you.
 
+## UI work
+
+For player-facing design or review, start with [lbbirks-ui](.agents/skills/lbbirks-ui/SKILL.md) and select any relevant [specialist skills](docs/ui-skills.md). Use the existing stack and keep feature ownership, offline previews and checks intact. Skip design guidance for backend-only tasks.
+
 ## Work independently
 
 Determine the contributor from their request, current task branch or authenticated GitHub username. If ambiguous, ask which of the three areas they own. Check git status, preserve unrelated work, fetch origin and start a fresh task from origin/main on <handle>/<short-task>. Resume an existing task on its branch. Never reset someone’s changes or force push. Use a separate worktree if the checkout is busy.
