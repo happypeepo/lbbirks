@@ -12,6 +12,8 @@ export const GAME_PHASES = [
 
 export type GamePhase = (typeof GAME_PHASES)[number]
 
+export const isRoundOver = (phase?: GamePhase) => phase === 'ROUND_RESULTS' || phase === 'GAME_RESULTS'
+
 export const GAME_MODES = [
   'classic',
   'time_attack',
@@ -54,7 +56,7 @@ export const DEFAULT_MATCH_SETTINGS: Readonly<MatchSettings> = Object.freeze({
   roundCount: 10,
   wordSelectionMs: 10_000,
   countdownMs: 3_000,
-  roundResultsMs: 4_000,
+  roundResultsMs: 7_000,
 })
 
 export function roundDurationForRound(settings: MatchSettings, round: number): number {

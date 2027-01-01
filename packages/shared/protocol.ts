@@ -1,4 +1,5 @@
 import { isLook, type Look } from './avatar.ts'
+import type { DrawingSubmitPayload, RoundDrawing } from './drawings.ts'
 import { categories, type Choice } from './game.ts'
 import {
   GAME_MODES,
@@ -131,6 +132,10 @@ export type GuessSubmitAck = {
   nextWord?: Choice
 }
 
+export type DrawingListAck = {
+  drawings: RoundDrawing[]
+}
+
 export type ClockSyncAck = {
   serverTime: number
   clientSentAt: number
@@ -173,6 +178,7 @@ export interface ServerToClientEvents {
   'room:state': (room: PublicRoomState) => void
   'player:private': (state: PrivatePlayerState) => void
   'round:playerSolved': (event: PlayerSolvedEvent) => void
+  'round:drawing': (drawing: RoundDrawing) => void
   'room:closed': (event: RoomClosedEvent) => void
   'drawing:watched': (event: DrawingWatchedEvent) => void
   'drawing:live': (event: DrawingLiveEvent) => void
@@ -190,6 +196,8 @@ export interface ClientToServerEvents {
   'word:select': (payload: WordSelectPayload, ack?: (res: AckResult<WordSelectAck>) => void) => void
   'word:skip': (payload: WordSkipPayload, ack?: (res: AckResult<WordSkipAck>) => void) => void
   'guess:submit': (payload: GuessSubmitPayload, ack?: (res: AckResult<GuessSubmitAck>) => void) => void
+  'drawing:submit': (payload: DrawingSubmitPayload, ack?: (res: AckResult) => void) => void
+  'drawing:list': (ack?: (res: AckResult<DrawingListAck>) => void) => void
   'drawing:watch': (payload: DrawingWatchPayload, ack?: (res: AckResult) => void) => void
   'drawing:share': (payload: DrawingSharePayload, ack?: (res: AckResult) => void) => void
   'match:rematch': (ack?: (res: AckResult<RoomStateAck>) => void) => void

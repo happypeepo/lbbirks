@@ -1,3 +1,4 @@
+import { addDrawing, type RoundDrawing } from '../../../packages/shared/drawings.ts'
 import type { AckResult, ClockSyncAck, DrawingLiveEvent, RoomSessionAck } from '../../../packages/shared/protocol.ts'
 import type { PublicRoomState } from '../../../packages/shared/state.ts'
 import { MultiplayerEngine, type EngineOptions } from './engine.ts'
@@ -22,6 +23,9 @@ export interface Rooms {
   relayDrawing(socketIds: string[], drawing: DrawingLiveEvent): Promise<void>
   roomCodeOf(socketId: string): string | null
   roomState(code: string): Promise<PublicRoomState | null>
+  /** Keeps a drawing for the gallery, and announces it if the round is already over. */
+  saveDrawing(code: string, drawing: RoundDrawing): Promise<void>
+  drawings(code: string, roundStartAt: number): Promise<RoundDrawing[]>
   clockSync(clientSentAt: number): AckResult<ClockSyncAck>
   open(): Promise<void>
   close(): Promise<void>
@@ -30,11 +34,23 @@ export interface Rooms {
 /** Rooms in this process's memory: one server, nothing to install. */
 export class LocalRooms implements Rooms {
   private readonly engine: MultiplayerEngine
+  private readonly gallery = new Map<string, RoundDrawing[]>()
+  private readonly options: EngineOptions
   private readonly deliver: DeliverDrawing
 
   constructor(options: EngineOptions, deliver: DeliverDrawing) {
-    this.engine = new MultiplayerEngine(options)
+    this.options = options
     this.deliver = deliver
+    this.engine = new MultiplayerEngine({
+      ...options,
+      hooks: {
+        ...options.hooks,
+        onRoomClosed: event => {
+          this.gallery.delete(event.roomCode)
+          options.hooks?.onRoomClosed?.(event)
+        },
+      },
+    })
   }
 
   async act<T extends object>(socketId: string, action: RoomAction<T>) {
@@ -59,6 +75,17 @@ export class LocalRooms implements Rooms {
 
   async roomState(code: string) {
     return this.engine.getRoomState(code)
+  }
+
+  async saveDrawing(code: string, drawing: RoundDrawing) {
+    const room = this.engine.getRoomState(code)
+    if (room?.roundStartAt !== drawing.roundStartAt) return
+    this.gallery.set(code, addDrawing(this.gallery.get(code) ?? [], drawing))
+    if (room.phase !== 'DRAWING') this.options.hooks?.onDrawing?.(code, drawing)
+  }
+
+  async drawings(code: string, roundStartAt: number) {
+    return (this.gallery.get(code) ?? []).filter(d => d.roundStartAt === roundStartAt)
   }
 
   clockSync(clientSentAt: number) {

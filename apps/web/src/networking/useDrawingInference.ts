@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { categories, roundTicks, tickMs, type Drawing, type Guess } from '../../../../packages/shared/game.ts'
+import { shareStrokes } from '../../../../packages/shared/strokes.ts'
 import { qualifiesForRound, thresholdForTick } from '../../../../packages/shared/scoring.ts'
 import {
   DoodleNetRuntime,
@@ -542,6 +543,8 @@ export function useDrawingInference({
         if (!latestRoom || latestRoom.phase !== 'DRAWING' || latestRoom.round !== activeRound) return
         const me = latestRoom.players.find(p => p.id === store.getSnapshot().playerId)
         if (!me || me.eliminated || (latestRoom.settings.mode !== 'time_attack' && me.solved)) return
+        // A solve clears the board in Time Attack, so keep what the AI saw until the server agrees.
+        const strokes = shareStrokes(drawingRef.current?.strokes() ?? [])
         void store
           .submitGuess(
             {
@@ -558,6 +561,7 @@ export function useDrawingInference({
               return
             }
             if (!res.matched) return
+            void store.submitDrawing(activeRound, guess.id, strokes)
             const matchedText = `Matched "${guess.label}"! +${res.points} pts`
             if (!cancelled) {
               driver.appendChatEntry(matchedText, 'matched', {

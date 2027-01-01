@@ -98,7 +98,7 @@ test('One Stroke can be watched, Time Attack cannot, and knocked-out players wat
   const royale = startRound(3, 'battle_royale')
   royale.solve(1)
   royale.solve(2)
-  royale.advance(60_000 + 4_000 + 1_000)
+  royale.advance(60_000 + 7_000 + 1_000)
   const room = royale.engine.getRoomState(royale.code)!
   assert.deepEqual([room.phase, room.round, room.players[2].eliminated], ['DRAWING', 2, true])
   assert.equal(royale.watch(3, 1, 2), 'ok')
@@ -129,7 +129,7 @@ test('a drawer hears who watches, and hears when nobody does any more, however t
   watch(5)
   game.advance(60_000)
   assert.deepEqual(game.news(), ['s5: s2b', 's5:'], 'the round ends')
-  game.advance(5_000)
+  game.advance(7_000 + 1_000)
   assert.equal(game.engine.getRoomState(game.code)!.round, 2)
   assert.deepEqual(game.news(), [], 'nobody is watched at the start of the next round')
 })

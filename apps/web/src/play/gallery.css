@@ -1,0 +1,22 @@
+.gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));align-content:start;gap:12px 10px;max-height:min(420px,52svh);padding:4px;overflow-y:auto}
+.gallery:focus-visible{outline:4px solid #d23f7c;outline-offset:3px;border-radius:12px}
+.gallery li{display:grid;align-content:start;justify-self:center;width:100%;max-width:240px;min-width:0;line-height:1.2;overflow-wrap:anywhere}
+.gallery .paper{aspect-ratio:1;margin-bottom:6px;border:3px solid var(--ink);border-radius:12px;background:#fff;overflow:hidden}
+.gallery canvas{display:block;width:100%;outline:0;border-radius:0;touch-action:auto;cursor:auto}
+.gallery-empty{min-height:150px;align-content:center}
+
+@media(orientation:portrait){
+ .live.result main:has(.gallery,.gallery-empty){gap:14px}
+ .live .panel:has(.gallery) .people{max-height:24svh}
+ .gallery{max-height:44svh}
+}
+/* Wide screens put the drawings beside the scores, so both fit without scrolling the page. */
+@media(orientation:landscape){
+ .live .panel:has(.gallery,.gallery-empty){width:min(880px,94vw);grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);grid-template-rows:repeat(2,auto) 1fr;column-gap:20px}
+ .live .gallery,.live .gallery-empty{grid-column:2;grid-row:1/4}
+}
+@media(orientation:landscape) and (max-height:550px){
+ .live .panel:has(.gallery,.gallery-empty){max-width:min(720px,100vw - 130px)}
+ .live .gallery{max-height:calc(100svh - 75px)}
+ .live .panel:has(.gallery) .people{max-height:calc(100svh - 190px)}
+}

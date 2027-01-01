@@ -1,5 +1,6 @@
 import Fastify from 'fastify'
 import { Server, type Socket } from 'socket.io'
+import { validateDrawingSubmit } from '../../../packages/shared/drawings.ts'
 import { categories, tickMs } from '../../../packages/shared/game.ts'
 import {
   SOCKET_PATH,
@@ -22,6 +23,7 @@ import {
 } from '../../../packages/shared/protocol.ts'
 import type { EngineOptions } from './engine.ts'
 import { RedisRooms } from './redisRooms.ts'
+import { listDrawings, submitDrawing } from './drawings.ts'
 import { LocalRooms, type DeliverDrawing, type RoomAction, type Rooms } from './rooms.ts'
 import { Spectating, tooSoon } from './spectating.ts'
 
@@ -87,6 +89,9 @@ export function createApp(options: AppOptions = {}) {
       },
       onPlayerSolved: event => {
         io.to(event.roomCode).emit('round:playerSolved', event)
+      },
+      onDrawing: (roomCode, drawing) => {
+        io.to(roomCode).emit('round:drawing', drawing)
       },
       onRoomClosed: event => {
         io.to(event.roomCode).emit('room:closed', event)
@@ -278,6 +283,19 @@ export function createApp(options: AppOptions = {}) {
         return
       }
       answer(ack, () => spectating.share(socket.id, parsed.value, rooms))
+    })
+
+    socket.on('drawing:submit', (raw, ack) => {
+      const parsed = validateDrawingSubmit(raw)
+      if (!parsed.ok) {
+        reply(ack, { ok: false, code: 'INVALID_PAYLOAD', message: parsed.message })
+        return
+      }
+      answer(ack, () => submitDrawing(rooms, socket.id, parsed.value))
+    })
+
+    socket.on('drawing:list', ack => {
+      answer(ack, () => listDrawings(rooms, socket.id))
     })
 
     socket.on('match:rematch', ack => {

@@ -16,12 +16,14 @@ import {
   useGameState,
   useLeaderboard,
   useRoom,
+  useRoundDrawings,
   useRoundTimer,
   useShareDrawing,
   useWordSelection,
 } from '../networking/index.ts'
 import { Critter, Icon, Logo, palette, type Look } from '../split/Art.tsx'
 import { AvatarPicker, clickSound, Countdown } from '../split/Controls.tsx'
+import { Gallery } from './Gallery.tsx'
 import { deal, saveSketch, type Practice } from './practice.ts'
 import { useOneStroke } from './useOneStroke.ts'
 import { Watch } from './Watch.tsx'
@@ -59,6 +61,8 @@ export function Game() {
   const timer = useRoundTimer()
   const words = useWordSelection()
   const board = useLeaderboard()
+  const drawings = useRoundDrawings(drawingRef)
+  const ranked = [...(board.roundSummary?.players ?? [])].sort((a, b) => b.roundPoints - a.roundPoints)
   const [look, setLook] = useState<Look>([0, 0, 0])
   const [audio, setAudio] = useState(true)
   const [focus, setFocus] = useState(false)
@@ -431,7 +435,7 @@ export function Game() {
           <section className="panel" aria-label="Round results">
             <div className="row"><h1>Round {board.roundSummary.round} results</h1>{clock}</div>
             <ul className="people">
-              {[...board.roundSummary.players].sort((a, b) => b.roundPoints - a.roundPoints).map(p => (
+              {ranked.map(p => (
                 <li className={p.playerId === room.playerId ? 'you' : ''} key={p.playerId}>
                   <Critter look={avatarFor(p.playerId, p.name)} />
                   <span className="name">{p.name}<small>{p.target?.label ?? 'No word'}{p.eliminated && ' · Out'}</small></span>
@@ -439,6 +443,7 @@ export function Game() {
                 </li>
               ))}
             </ul>
+            <Gallery drawings={drawings} players={ranked.map(p => ({ id: p.playerId, name: p.name }))} me={room.playerId} />
           </section>
         )}
 
@@ -457,6 +462,7 @@ export function Game() {
                 </li>
               ))}
             </ol>
+            <Gallery drawings={drawings} players={board.leaderboard} me={room.playerId} />
             {room.isHost ? (
               <button className="key green" disabled={busy} onClick={() => void run(room.rematch)}>Play again</button>
             ) : (

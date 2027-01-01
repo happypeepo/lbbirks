@@ -2,6 +2,7 @@
 
 The web app is static files. Live rooms run in one Vercel Function, `api/socket-io.ts`, over WebSockets.
 Rooms live in Redis, because Vercel puts players of the same room on different server instances.
+A round’s finished drawings are kept beside the room until the next round, and go when the room closes.
 
 ## First deployment
 
