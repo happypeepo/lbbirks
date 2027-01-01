@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { typeName } from './typeName.ts'
 
 // The WebKit run loads a local model in each participating browser.
 test.setTimeout(60_000)
@@ -17,7 +18,7 @@ test('home opens local practice with the chosen player, guesses and a saved draw
   await page.goto('/')
   await expect(page.getByLabel('Player name')).toBeVisible()
   if (process.env.LIVE_GAME_SHOTS) await page.screenshot({path: process.env.LIVE_GAME_SHOTS + '/' + info.project.name + '-root.png'})
-  await page.getByLabel('Player name').fill('Pickle')
+  await typeName(page, 'Pickle')
   await page.getByLabel('Next face').click()
   await page.getByLabel('Mute sounds').click()
   await page.getByLabel('Focus mode').click()
@@ -44,14 +45,14 @@ test('home opens local practice with the chosen player, guesses and a saved draw
 
 test('a customized look follows the player into an invited browser and survives refresh', async ({page, browser}) => {
   await page.goto('/')
-  await page.getByLabel('Player name').fill('Toast')
+  await typeName(page, 'Toast')
   await page.getByLabel('Randomize avatar').click()
   const avatar = await page.locator('.picker .critter').innerHTML()
   await page.getByRole('button', {name:'Create room'}).click()
   const code = await page.getByTestId('room-code').innerText()
   const guest = await browser.newPage()
   await guest.goto('/?room=' + code)
-  await guest.getByLabel('Player name').fill('Jam')
+  await typeName(guest, 'Jam')
   await guest.getByRole('button', { name: 'Join room' }).click()
   const host = guest.getByRole('listitem').filter({hasText:'Toast'}).locator('.critter')
   await expect(host).toBeVisible()

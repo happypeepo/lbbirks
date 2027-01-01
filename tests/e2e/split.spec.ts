@@ -1,8 +1,9 @@
 import { test, expect } from '@playwright/test'
+import { typeName } from './typeName.ts'
 
 test('personalize a player and finish a practice sketch', async ({page}, info) => {
   await page.goto('/src/split/')
-  await page.getByLabel('Player name').fill('Waffle')
+  await typeName(page, 'Waffle')
   await page.getByRole('button',{name:'Next face'}).click()
   await page.getByRole('button',{name:'Play!',exact:true}).click()
   await expect(page.getByRole('heading',{name:'Pick a word'})).toBeVisible()

@@ -1,4 +1,5 @@
 import { test, expect, type Browser, type Page, type TestInfo } from '@playwright/test'
+import { typeName } from './typeName.ts'
 
 const SHOTS = process.env.LIVE_GAME_SHOTS
 
@@ -17,8 +18,7 @@ async function shot(page: Page, info: TestInfo, name: string) {
 }
 
 async function createRoom(page: Page, name: string): Promise<string> {
-  await page.getByLabel('Player name').fill(name)
-  await expect(page.getByLabel('Player name')).toHaveValue(name)
+  await typeName(page, name)
   await page.getByRole('button', { name: 'Create room' }).click()
   const code = (await page.getByTestId('room-code').textContent())!
   expect(code).toMatch(/^[A-Z2-9]{6}$/)
@@ -26,7 +26,7 @@ async function createRoom(page: Page, name: string): Promise<string> {
 }
 
 async function joinInvite(page: Page, name: string) {
-  await page.getByLabel('Player name').fill(name)
+  await typeName(page, name)
   await page.getByRole('button', { name: 'Join room' }).click()
   await expect(page.getByTestId('room-code')).toBeVisible()
 }
@@ -91,7 +91,7 @@ test('Battle Royale crowns the last player when the rival leaves, and a bad code
 
   const rival = await openPlayer(browser, info)
   await rival.getByRole('button', { name: 'Join room with a code' }).click()
-  await rival.getByLabel('Player name').fill('Sam')
+  await typeName(rival, 'Sam')
   await rival.getByLabel('Room code').fill('ZZZZZZ')
   await rival.getByRole('button', { name: 'Join room' }).click()
   await expect(rival.getByRole('alert')).toContainText('does not exist')
