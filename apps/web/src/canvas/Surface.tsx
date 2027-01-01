@@ -17,8 +17,14 @@ export function Surface({ref}: {ref: Ref<Drawing>}) {
     const c = ctx()
     c.lineCap = 'round'
     c.lineWidth = 10
-    c.lineTo(x, y)
-    c.stroke()
+    if (event.type === 'pointerdown') {
+      // WebKit can discard a stroke whose endpoints are identical.
+      c.arc(x, y, c.lineWidth / 2, 0, Math.PI * 2)
+      c.fill()
+    } else {
+      c.lineTo(x, y)
+      c.stroke()
+    }
     c.beginPath()
     c.moveTo(x, y)
   }
@@ -28,7 +34,6 @@ export function Surface({ref}: {ref: Ref<Drawing>}) {
       active.current = event.pointerId
       event.currentTarget.setPointerCapture(event.pointerId)
       ctx().beginPath()
-      draw(event)
       draw(event)
     }}
     onPointerMove={draw}
