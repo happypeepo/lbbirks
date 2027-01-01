@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { io } from 'socket.io-client'
 import { SOCKET_PATH } from '../packages/shared/protocol.ts'
 import { createApp } from '../apps/server/src/app.ts'
@@ -19,4 +20,10 @@ test('health and simultaneous clients agree on game configuration', {timeout:800
     c.connect()
     assert.deepEqual(await config,expected)
   }))
+})
+
+test('Vercel sends the address Socket.IO connects to, trailing slash included, to the room server', () => {
+  const { rewrites } = JSON.parse(readFileSync(new URL('../vercel.json', import.meta.url), 'utf8'))
+  const rule = rewrites.find((r: { destination: string }) => r.destination === '/api/socket-io')
+  assert.match(`${SOCKET_PATH}/`, new RegExp(`^${rule.source}$`))
 })

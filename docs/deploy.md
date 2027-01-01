@@ -8,7 +8,7 @@ Rooms live in Redis, because Vercel puts players of the same room on different s
 1. Import the GitHub repository in Vercel. `vercel.json` already holds every build setting.
 2. In the project, open **Storage**, add a Redis database (Upstash works) and connect it.
    This must create a `REDIS_URL` variable. Without it the site loads, but rooms do not, and the function log says why.
-   Put the database in the same region as the function (Settings → Functions).
+   Put the database in Mumbai (`bom1`), next to the function. `regions` in `vercel.json` sets the function's region.
 3. Redeploy, then open `/play/` on two devices and play a round.
 
 Both `/` and `/play/` open the game. Verify that **Play!** starts solo practice without a room. The offline word-picker fixture is at `/preview/picker`.

@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
+import { typeName } from './typeName.ts'
 
 async function countInkPixels(page: Page): Promise<number> {
   return page.locator('canvas').evaluate((canvas: HTMLCanvasElement) => {
@@ -106,7 +107,7 @@ test('two-player Classic match lifecycle, word privacy, live local inference, ro
     ])
 
     // Player A creates a fast 1-round 15s match
-    await pageA.getByLabel('Player name').fill('Ari')
+    await typeName(pageA, 'Ari')
     await pageA.getByLabel('Round duration seconds').fill('15')
     await pageA.getByLabel('Round count').fill('1')
     await pageA.getByRole('button', { name: 'Create room' }).click()
@@ -115,7 +116,7 @@ test('two-player Classic match lifecycle, word privacy, live local inference, ro
     expect(roomCode).toMatch(/^[A-Z2-9]{6}$/)
 
     // Player B joins by room code
-    await pageB.getByLabel('Player name').fill('Sam')
+    await typeName(pageB, 'Sam')
     await pageB.getByLabel('Room code').fill(roomCode)
     await pageB.getByRole('button', { name: 'Join room' }).click()
     await expect(pageB.getByTestId('room-code')).toHaveText(roomCode)
