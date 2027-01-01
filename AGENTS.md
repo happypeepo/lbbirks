@@ -2,6 +2,10 @@
 
 Do the engineering for the teammate. Explain results in plain language, including how to open the preview and what to tap. Ask about a product decision only when it blocks progress. Never ask someone to debug a stack trace or write a test for you.
 
+## UI work
+
+For player-facing design or review, start with [lbbirks-ui](.agents/skills/lbbirks-ui/SKILL.md) and select any relevant [specialist skills](docs/ui-skills.md). Use the existing stack and keep feature ownership, offline previews and checks intact. Skip design guidance for backend-only tasks.
+
 ## Work independently
 
 Determine the contributor from their request, current task branch or authenticated GitHub username. If ambiguous, ask which of the three areas they own. Check git status, preserve unrelated work, fetch origin and start a fresh task from origin/main on <handle>/<short-task>. Resume an existing task on its branch. Never reset someone’s changes or force push. Use a separate worktree if the checkout is busy.
@@ -18,9 +22,10 @@ Everyone owns tests for their feature. Use separate test files per task under te
 
 Periodically pull and integrate `origin/main` (`git fetch origin && git merge origin/main`) when starting a task, between milestones during long sessions, and before opening a PR so every branch stays aligned with merged AI, networking, and UI changes.
 
-Live AI & multiplayer integration points (supporting 2–32 simultaneous players per room):
-- Typed React hooks in `apps/web/src/networking/index.ts` (`RoomProvider`, `useRoom`, `useGameState`, `useWordSelection`, `useRoundTimer`, `useLeaderboard`, `useDrawingInference`) — `@meddebug` and `@mru303` can wire gameplay/pages directly against these instead of raw Socket.IO events.
-- Local dev previews: `/preview/inference` (standalone DoodleNet benchmark & live predictions) and `/preview/play` (full end-to-end Classic multiplayer reference flow).
+Live AI & multiplayer integration points (supporting 2–32 simultaneous players per room across `classic`, `time_attack`, `one_stroke`, and `battle_royale` modes):
+- Typed React hooks in `apps/web/src/networking/index.ts` (`RoomProvider`, `useRoom`, `useGameState`, `useWordSelection`, `useRoundTimer`, `useLeaderboard`, `useDrawingInference` with live `chatLog`, `skipWord`, `eliminated`, `solvedCount`) — `@meddebug` and `@mru303` can wire gameplay/pages directly against these instead of raw Socket.IO events.
+- Reusable `<AiGuessChat entries={...} />` component in `apps/web/src/ai/index.ts` (1-line drop-in next to `<Surface />` for `@meddebug`'s `Board.tsx`).
+- Local dev previews: `/preview/inference` (standalone DoodleNet benchmark & live 500 ms AI guess chat) and `/preview/play` (full end-to-end multiplayer reference flow across all 4 modes).
 
 ## Test every change
 

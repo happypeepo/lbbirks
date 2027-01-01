@@ -153,10 +153,12 @@ test('two-player Classic match lifecycle, word privacy, live local inference, ro
     ])
 
     await expect(pageA.getByTestId('drawing-solved-summary')).toContainText('Solved: 0 / 2')
+    await expect(pageA.getByTestId('ai-guess-chat')).toBeVisible()
+    await expect(pageB.getByTestId('ai-guess-chat')).toBeVisible()
     await assertNoHorizontalOverflow(pageA)
     await assertNoHorizontalOverflow(pageB)
 
-    // Draw real strokes in both contexts and verify live local DoodleNet inference runs
+    // Draw real strokes in both contexts and verify live local DoodleNet inference + 500ms AI guess chat
     await drawSketch(pageA, isTouch)
     await drawSketch(pageB, isTouch)
 
@@ -168,6 +170,8 @@ test('two-player Classic match lifecycle, word privacy, live local inference, ro
     await expect(pageA.getByTestId('top5-list').locator('li')).toHaveCount(5, { timeout: 10_000 })
     await expect(pageA.getByTestId('live-latency')).toContainText('ms')
     await expect(pageB.getByTestId('top5-list').locator('li')).toHaveCount(5, { timeout: 10_000 })
+    await expect(pageA.getByTestId('ai-chat-entry').first()).toBeVisible({ timeout: 5_000 })
+    await expect(pageB.getByTestId('ai-chat-entry').first()).toBeVisible({ timeout: 5_000 })
 
     // Optional screenshot capture when requested locally (never hardcodes host paths in CI)
     if (info.project.name === 'desktop' && process.env.CLASSIC_MATCH_SCREENSHOT) {
@@ -205,6 +209,34 @@ test('two-player Classic match lifecycle, word privacy, live local inference, ro
       expect(pageA.getByTestId('room-code')).toHaveText(roomCode, { timeout: 10_000 }),
       expect(pageB.getByTestId('room-code')).toHaveText(roomCode, { timeout: 10_000 }),
     ])
+
+    // Switch mode in lobby to One Stroke, start, verify single-stroke lock & Clear unlock!
+    await pageA.getByLabel('Lobby game mode').selectOption('one_stroke')
+    await expect(pageB.getByTestId('lobby-mode-pill')).toContainText('One Stroke', { timeout: 5_000 })
+    await expect(startButton).toBeEnabled({ timeout: 10_000 })
+    await startButton.click()
+
+    await Promise.all([
+      expect(pageA.getByTestId('word-offer')).toHaveCount(3, { timeout: 10_000 }),
+      expect(pageB.getByTestId('word-offer')).toHaveCount(3, { timeout: 10_000 }),
+    ])
+    await pageA.getByTestId('word-offer').first().click()
+    await pageB.getByTestId('word-offer').first().click()
+    await expect(pageA.getByTestId('secret-target')).toBeVisible({ timeout: 10_000 })
+
+    // Right-clicks and extra fingers draw nothing, so they must not use up the stroke.
+    for (const extra of [{ button: 2, isPrimary: true }, { button: 0, isPrimary: false }]) {
+      for (const type of ['pointerdown', 'pointerup']) {
+        await pageA.locator('canvas').dispatchEvent(type, { bubbles: true, pointerId: 9, ...extra })
+      }
+    }
+    await expect(pageA.getByTestId('one-stroke-locked')).toBeHidden()
+
+    await drawSketch(pageA, isTouch)
+    await expect(pageA.getByTestId('one-stroke-locked')).toBeVisible({ timeout: 5_000 })
+    await pageA.getByRole('button', { name: 'Clear' }).click()
+    await expect(pageA.getByTestId('one-stroke-locked')).toBeHidden({ timeout: 5_000 })
+    await assertNoHorizontalOverflow(pageA)
 
     expect(errors).toEqual([])
   } finally {

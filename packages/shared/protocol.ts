@@ -1,6 +1,8 @@
 import { categories, type Choice } from './game.ts'
 import {
+  GAME_MODES,
   MATCH_SETTINGS_BOUNDS,
+  type GameMode,
   type MatchSettings,
   type PrivatePlayerState,
   type PublicRoomState,
@@ -26,6 +28,8 @@ export type ErrorCode =
   | 'STALE_TICK'
   | 'BELOW_THRESHOLD'
   | 'INVALID_RECONNECT'
+  | 'SKIP_COOLDOWN'
+  | 'PLAYER_ELIMINATED'
 
 export type AckErr = { ok: false; code: ErrorCode; message: string }
 export type AckOk<T extends object = object> = { ok: true } & T
@@ -64,6 +68,10 @@ export type WordSelectPayload = {
   categoryId: number
 }
 
+export type WordSkipPayload = {
+  round: number
+}
+
 export type GuessSubmitPayload = {
   round: number
   tick: number
@@ -90,12 +98,18 @@ export type WordSelectAck = {
   selectedWord: Choice
 }
 
+export type WordSkipAck = {
+  round: number
+  nextWord: Choice
+}
+
 export type GuessSubmitAck = {
   round: number
   tick: number
   matched: boolean
   solved: boolean
   points: number
+  nextWord?: Choice
 }
 
 export type ClockSyncAck = {
@@ -109,6 +123,7 @@ export type PlayerSolvedEvent = {
   playerId: string
   solvedTick: number
   points: number
+  solvedCount?: number
 }
 
 export type RoomClosedEvent = {
@@ -139,6 +154,7 @@ export interface ClientToServerEvents {
   'player:setModelReady': (payload: PlayerSetModelReadyPayload, ack?: (res: AckResult<RoomStateAck>) => void) => void
   'match:start': (ack?: (res: AckResult<RoomStateAck>) => void) => void
   'word:select': (payload: WordSelectPayload, ack?: (res: AckResult<WordSelectAck>) => void) => void
+  'word:skip': (payload: WordSkipPayload, ack?: (res: AckResult<WordSkipAck>) => void) => void
   'guess:submit': (payload: GuessSubmitPayload, ack?: (res: AckResult<GuessSubmitAck>) => void) => void
   'match:rematch': (ack?: (res: AckResult<RoomStateAck>) => void) => void
   'clock:sync': (payload: ClockSyncPayload, ack?: (res: AckResult<ClockSyncAck>) => void) => void
@@ -193,13 +209,27 @@ function parseToken(value: unknown, label: string): ValidationResult<string> {
 }
 
 export function validatePartialSettings(value: unknown): ValidationResult<Partial<MatchSettings>> {
-  if (!isPlainRecord(value, 6)) return { ok: false, message: 'Settings must be an object' }
-  const allowed = ['roundDurationSec', 'roundCount', 'wordSelectionMs', 'countdownMs', 'roundResultsMs'] as const
+  if (!isPlainRecord(value, 7)) return { ok: false, message: 'Settings must be an object' }
+  const allowed = [
+    'mode',
+    'roundDurationSec',
+    'roundCount',
+    'wordSelectionMs',
+    'countdownMs',
+    'roundResultsMs',
+  ] as const
   if (!hasOnlyKeys(value, allowed)) {
     return { ok: false, message: 'Unknown setting key' }
   }
   const out: Partial<MatchSettings> = {}
-  for (const key of allowed) {
+  if (value.mode !== undefined) {
+    if (typeof value.mode !== 'string' || !(GAME_MODES as readonly string[]).includes(value.mode)) {
+      return { ok: false, message: `mode must be one of ${GAME_MODES.join(', ')}` }
+    }
+    out.mode = value.mode as GameMode
+  }
+  const numericKeys = ['roundDurationSec', 'roundCount', 'wordSelectionMs', 'countdownMs', 'roundResultsMs'] as const
+  for (const key of numericKeys) {
     if (value[key] === undefined) continue
     const raw = value[key]
     const bounds = MATCH_SETTINGS_BOUNDS[key]
@@ -282,6 +312,17 @@ export function validateWordSelect(payload: unknown): ValidationResult<WordSelec
     return { ok: false, message: 'categoryId must be a valid DoodleNet category ID' }
   }
   return { ok: true, value: { round, categoryId } }
+}
+
+export function validateWordSkip(payload: unknown): ValidationResult<WordSkipPayload> {
+  if (!isPlainRecord(payload, 2) || !hasOnlyKeys(payload, ['round'])) {
+    return { ok: false, message: 'Invalid word:skip payload' }
+  }
+  const { round } = payload
+  if (typeof round !== 'number' || !Number.isInteger(round) || round < 1) {
+    return { ok: false, message: 'round must be a positive integer' }
+  }
+  return { ok: true, value: { round } }
 }
 
 export function validateGuessSubmit(payload: unknown): ValidationResult<GuessSubmitPayload> {

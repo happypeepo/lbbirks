@@ -5,6 +5,7 @@ import {
   DEFAULT_MATCH_SETTINGS,
   MAX_PLAYERS,
   MIN_PLAYERS,
+  roundDurationForRound,
   totalTicksForDuration,
   type GamePhase,
   type MatchSettings,
@@ -25,11 +26,14 @@ import type {
   RoomStateAck,
   WordSelectAck,
   WordSelectPayload,
+  WordSkipAck,
+  WordSkipPayload,
 } from '../../../packages/shared/protocol.ts'
 import { systemClock, type Clock, type TimerHandle } from './clock.ts'
 
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 const ROOM_CODE_LENGTH = 6
+const TIME_ATTACK_SOLVE_POINTS = 100
 
 export type EngineHooks = {
   onRoomState?: (room: PublicRoomState) => void
@@ -47,6 +51,7 @@ export type EngineOptions = {
   maxLatencyToleranceTicks?: number
   disconnectGraceMs?: number
   emptyRoomTtlMs?: number
+  skipCooldownMs?: number
   hooks?: EngineHooks
 }
 
@@ -68,6 +73,10 @@ type InternalPlayer = {
   solved: boolean
   solvedTick: number | null
   roundPoints: number
+  eliminated: boolean
+  eliminatedRound: number | null
+  solvedCount: number
+  lastSkipAt: number | null
   lastAcceptedTick: number
   disconnectTimer: TimerHandle | null
 }
@@ -100,6 +109,7 @@ function err(code: ErrorCode, message: string): AckResult<never> {
 function mergeSettings(base: MatchSettings, partial?: Partial<MatchSettings>): MatchSettings {
   if (!partial) return { ...base }
   const next: MatchSettings = { ...base }
+  if (partial.mode !== undefined) next.mode = partial.mode
   if (partial.roundDurationSec !== undefined) next.roundDurationSec = partial.roundDurationSec
   if (partial.roundCount !== undefined) next.roundCount = partial.roundCount
   if (partial.wordSelectionMs !== undefined) next.wordSelectionMs = partial.wordSelectionMs
@@ -116,6 +126,7 @@ export class MultiplayerEngine {
   private readonly maxLatencyToleranceTicks: number
   private readonly disconnectGraceMs: number
   private readonly emptyRoomTtlMs: number
+  private readonly skipCooldownMs: number
   private readonly hooks: EngineHooks
 
   private readonly rooms = new Map<string, InternalRoom>()
@@ -130,6 +141,7 @@ export class MultiplayerEngine {
     this.maxLatencyToleranceTicks = options.maxLatencyToleranceTicks ?? 6
     this.disconnectGraceMs = options.disconnectGraceMs ?? 30_000
     this.emptyRoomTtlMs = options.emptyRoomTtlMs ?? 60_000
+    this.skipCooldownMs = options.skipCooldownMs ?? 2_000
     this.hooks = options.hooks ?? {}
   }
 
@@ -416,10 +428,18 @@ export class MultiplayerEngine {
     room.roundSummary = null
     for (const p of room.players) {
       p.score = 0
+      p.eliminated = false
+      p.eliminatedRound = null
+      p.solvedCount = 0
+      p.lastSkipAt = null
       p.offeredCategoryIds.clear()
     }
 
-    this.startNextRound(room)
+    if (room.settings.mode === 'time_attack') {
+      this.startTimeAttack(room)
+    } else {
+      this.startNextRound(room)
+    }
     return { ok: true, room: this.toPublicRoom(room) }
   }
 
@@ -430,6 +450,9 @@ export class MultiplayerEngine {
 
     if (room.phase !== 'WORD_SELECTION') {
       return err('INVALID_PHASE', 'Words can only be selected during word selection')
+    }
+    if (player.eliminated) {
+      return err('PLAYER_ELIMINATED', 'Eliminated players cannot select words')
     }
     if (payload.round !== room.round) {
       return err('STALE_ROUND', `Expected round ${room.round}, received ${payload.round}`)
@@ -455,6 +478,36 @@ export class MultiplayerEngine {
     return { ok: true, round: room.round, selectedWord: offered }
   }
 
+  skipWord(socketId: string, payload: WordSkipPayload): AckResult<WordSkipAck> {
+    const resolved = this.resolveSocket(socketId)
+    if (!resolved) return err('NOT_IN_ROOM', 'Not currently in a room')
+    const { room, player } = resolved
+
+    if (room.settings.mode !== 'time_attack' || room.phase !== 'DRAWING') {
+      return err('INVALID_PHASE', 'Word skip is only available during Time Attack drawing')
+    }
+    if (payload.round !== room.round) {
+      return err('STALE_ROUND', `Expected round ${room.round}, received ${payload.round}`)
+    }
+    if (player.eliminated || player.left) {
+      return err('PLAYER_ELIMINATED', 'Inactive players cannot skip words')
+    }
+
+    const now = this.clock.now()
+    if (player.lastSkipAt !== null && now - player.lastSkipAt < this.skipCooldownMs) {
+      const waitMs = this.skipCooldownMs - (now - player.lastSkipAt)
+      return err('SKIP_COOLDOWN', `Wait ${Math.ceil(waitMs / 1000)}s before skipping again`)
+    }
+
+    player.lastSkipAt = now
+    const exclude = this.activeHeldCategoryIds(room)
+    const nextWord = this.drawSingleWord(room, player, exclude)
+    player.selectedWord = nextWord
+    this.emitPrivate(room, player)
+
+    return { ok: true, round: room.round, nextWord }
+  }
+
   submitGuess(socketId: string, payload: GuessSubmitPayload): AckResult<GuessSubmitAck> {
     const resolved = this.resolveSocket(socketId)
     if (!resolved) return err('NOT_IN_ROOM', 'Not currently in a room')
@@ -463,17 +516,20 @@ export class MultiplayerEngine {
     if (room.phase !== 'DRAWING' || room.roundStartAt === null) {
       return err('INVALID_PHASE', 'Guesses are only accepted during the drawing phase')
     }
+    if (player.eliminated) {
+      return err('PLAYER_ELIMINATED', 'Eliminated players cannot submit guesses')
+    }
     if (payload.round !== room.round) {
       return err('STALE_ROUND', `Expected round ${room.round}, received ${payload.round}`)
     }
-    if (player.solved) {
+    if (room.settings.mode !== 'time_attack' && player.solved) {
       return err('ALREADY_SOLVED', 'Your drawing is already locked for this round')
     }
     if (!player.selectedWord) {
       return err('INVALID_PHASE', 'No target word assigned for this round')
     }
 
-    const totalTicks = totalTicksForDuration(room.settings.roundDurationSec)
+    const totalTicks = totalTicksForDuration(roundDurationForRound(room.settings, room.round))
     if (payload.tick < 1 || payload.tick > totalTicks) {
       return err('INVALID_TICK', `Tick must be between 1 and ${totalTicks}`)
     }
@@ -511,10 +567,44 @@ export class MultiplayerEngine {
       }
     }
 
+    if (room.settings.mode === 'time_attack') {
+      const points = TIME_ATTACK_SOLVE_POINTS
+      player.solvedCount += 1
+      player.solvedTick = payload.tick
+      player.roundPoints += points
+      player.score += points
+
+      const exclude = this.activeHeldCategoryIds(room)
+      const nextWord = this.drawSingleWord(room, player, exclude)
+      player.selectedWord = nextWord
+      this.emitPrivate(room, player)
+
+      this.hooks.onPlayerSolved?.({
+        roomCode: room.code,
+        round: room.round,
+        playerId: player.id,
+        solvedTick: payload.tick,
+        points,
+        solvedCount: player.solvedCount,
+      })
+      this.hooks.onRoomState?.(this.toPublicRoom(room))
+
+      return {
+        ok: true,
+        round: room.round,
+        tick: payload.tick,
+        matched: true,
+        solved: true,
+        points,
+        nextWord,
+      }
+    }
+
     const points = classicPoints(payload.tick, totalTicks)
     player.solved = true
     player.solvedTick = payload.tick
     player.roundPoints = points
+    player.solvedCount += 1
     player.score += points
 
     this.hooks.onPlayerSolved?.({
@@ -523,6 +613,7 @@ export class MultiplayerEngine {
       playerId: player.id,
       solvedTick: payload.tick,
       points,
+      solvedCount: player.solvedCount,
     })
 
     if (this.allActiveSolved(room)) {
@@ -573,6 +664,10 @@ export class MultiplayerEngine {
       p.solved = false
       p.solvedTick = null
       p.roundPoints = 0
+      p.eliminated = false
+      p.eliminatedRound = null
+      p.solvedCount = 0
+      p.lastSkipAt = null
       p.lastAcceptedTick = 0
       this.emitPrivate(room, p)
     }
@@ -594,6 +689,47 @@ export class MultiplayerEngine {
     this.socketBindings.clear()
   }
 
+  private startTimeAttack(room: InternalRoom): void {
+    this.clearPhaseTimer(room)
+    room.round = 1
+    room.roundSummary = null
+
+    const roundOfferedIds = new Set<number>()
+    for (const player of room.players) {
+      player.offers = null
+      player.wordSelected = !player.left
+      player.solved = false
+      player.solvedTick = null
+      player.roundPoints = 0
+      player.lastSkipAt = null
+      player.lastAcceptedTick = 0
+      player.selectedWord = player.left ? null : this.drawSingleWord(room, player, roundOfferedIds)
+      this.emitPrivate(room, player)
+    }
+
+    const now = this.clock.now()
+    const startAt = now + room.settings.countdownMs
+    room.roundStartAt = startAt
+
+    if (room.settings.countdownMs === 0) {
+      this.enterDrawing(room)
+      return
+    }
+
+    room.phase = 'COUNTDOWN'
+    room.phaseEndsAt = startAt
+    this.hooks.onRoomState?.(this.toPublicRoom(room))
+
+    const expectedRound = room.round
+    room.phaseTimer = this.clock.setTimeout(() => {
+      room.phaseTimer = null
+      if (!this.rooms.has(room.code) || room.phase !== 'COUNTDOWN' || room.round !== expectedRound) {
+        return
+      }
+      this.enterDrawing(room)
+    }, room.settings.countdownMs)
+  }
+
   private startNextRound(room: InternalRoom): void {
     this.clearPhaseTimer(room)
     room.round += 1
@@ -610,7 +746,8 @@ export class MultiplayerEngine {
       player.solvedTick = null
       player.roundPoints = 0
       player.lastAcceptedTick = 0
-      player.offers = player.left ? null : this.drawOffers(room, player, roundOfferedIds)
+      player.offers =
+        player.left || player.eliminated ? null : this.drawOffers(room, player, roundOfferedIds)
     }
 
     this.hooks.onRoomState?.(this.toPublicRoom(room))
@@ -631,9 +768,9 @@ export class MultiplayerEngine {
   private enterCountdown(room: InternalRoom): void {
     this.clearPhaseTimer(room)
 
-    // Auto-pick from each remaining player's private 3-word offer.
+    // Auto-pick from each remaining active player's private 3-word offer.
     for (const player of room.players) {
-      if (!player.wordSelected && player.offers) {
+      if (!player.eliminated && !player.left && !player.wordSelected && player.offers) {
         const idx = Math.min(2, Math.floor(this.rng() * 3))
         player.selectedWord = player.offers[idx]
         player.wordSelected = true
@@ -668,7 +805,7 @@ export class MultiplayerEngine {
     this.clearPhaseTimer(room)
     const now = this.clock.now()
     const roundStartAt = room.roundStartAt ?? now
-    const totalTicks = totalTicksForDuration(room.settings.roundDurationSec)
+    const totalTicks = totalTicksForDuration(roundDurationForRound(room.settings, room.round))
     const endsAt = roundStartAt + totalTicks * tickMs
 
     room.phase = 'DRAWING'
@@ -687,11 +824,53 @@ export class MultiplayerEngine {
     }, Math.max(0, endsAt - now))
   }
 
+  private applyBattleRoyaleElimination(room: InternalRoom): number {
+    const roundPlayers = room.players.filter(p => !p.eliminated && !p.left)
+    const leftContenders = room.players.filter(p => !p.eliminated && p.left)
+    if (roundPlayers.length > 0) {
+      for (const p of leftContenders) {
+        p.eliminated = true
+        p.eliminatedRound = room.round
+      }
+    }
+
+    const solvedPlayers = roundPlayers.filter(p => p.solved)
+    const unsolvedPlayers = roundPlayers.filter(p => !p.solved)
+
+    if (unsolvedPlayers.length > 0 && solvedPlayers.length > 0) {
+      for (const p of unsolvedPlayers) {
+        p.eliminated = true
+        p.eliminatedRound = room.round
+      }
+    } else if (unsolvedPlayers.length === 0 && roundPlayers.length > 1) {
+      const targetCut = Math.max(1, Math.floor(roundPlayers.length * 0.25))
+      const sortedDesc = [...solvedPlayers].sort((a, b) => (b.solvedTick ?? 0) - (a.solvedTick ?? 0))
+      const cutTick = sortedDesc[targetCut - 1].solvedTick ?? 0
+      let toEliminate = sortedDesc.filter(p => (p.solvedTick ?? 0) >= cutTick)
+      if (toEliminate.length >= roundPlayers.length) {
+        // Respect ties without wiping out everyone: only eliminate strictly slower than the tie group.
+        toEliminate = sortedDesc.filter(p => (p.solvedTick ?? 0) > cutTick)
+      }
+      if (toEliminate.length > 0 && toEliminate.length < roundPlayers.length) {
+        for (const p of toEliminate) {
+          p.eliminated = true
+          p.eliminatedRound = room.round
+        }
+      }
+    }
+
+    return room.players.filter(p => !p.eliminated && !p.left).length
+  }
+
   private finishRound(room: InternalRoom, endedReason: 'all_solved' | 'timeout'): void {
     this.clearPhaseTimer(room)
 
-    room.phase = 'ROUND_RESULTS'
-    room.phaseEndsAt = this.clock.now() + room.settings.roundResultsMs
+    let battleRoyaleDone = false
+    if (room.settings.mode === 'battle_royale') {
+      const survivors = this.applyBattleRoyaleElimination(room)
+      battleRoyaleDone = survivors <= 1 || room.round >= room.settings.roundCount
+    }
+
     room.roundSummary = {
       round: room.round,
       endedReason,
@@ -699,13 +878,23 @@ export class MultiplayerEngine {
         playerId: p.id,
         name: p.name,
         target: p.selectedWord,
-        solved: p.solved,
+        solved: room.settings.mode === 'time_attack' ? p.solvedCount > 0 : p.solved,
         solvedTick: p.solvedTick,
         roundPoints: p.roundPoints,
         totalScore: p.score,
+        ...(room.settings.mode === 'battle_royale' ? { eliminated: p.eliminated } : {}),
       })),
     }
 
+    if (room.settings.mode === 'time_attack' || battleRoyaleDone) {
+      room.phase = 'GAME_RESULTS'
+      room.phaseEndsAt = null
+      this.hooks.onRoomState?.(this.toPublicRoom(room))
+      return
+    }
+
+    room.phase = 'ROUND_RESULTS'
+    room.phaseEndsAt = this.clock.now() + room.settings.roundResultsMs
     this.hooks.onRoomState?.(this.toPublicRoom(room))
 
     const expectedRound = room.round
@@ -741,6 +930,16 @@ export class MultiplayerEngine {
     }
 
     if (explicitLeave) {
+      const liveMatch = room.phase !== 'LOBBY' && room.phase !== 'GAME_RESULTS'
+      if (
+        liveMatch &&
+        room.settings.mode === 'battle_royale' &&
+        room.players.filter(p => !p.eliminated && !p.left).length <= 1
+      ) {
+        this.finishRound(room, 'timeout')
+        return
+      }
+
       if (room.phase === 'WORD_SELECTION' && this.allActiveSelected(room)) {
         this.enterCountdown(room)
         return
@@ -787,7 +986,7 @@ export class MultiplayerEngine {
   }
 
   private isActivePlayer(player: InternalPlayer): boolean {
-    return !player.left && (player.connected || !player.graceExpired)
+    return !player.left && !player.eliminated && (player.connected || !player.graceExpired)
   }
 
   private allActiveSelected(room: InternalRoom): boolean {
@@ -801,6 +1000,7 @@ export class MultiplayerEngine {
   }
 
   private allActiveSolved(room: InternalRoom): boolean {
+    if (room.settings.mode === 'time_attack') return false
     let hasActive = false
     for (const p of room.players) {
       if (!this.isActivePlayer(p)) continue
@@ -808,6 +1008,16 @@ export class MultiplayerEngine {
       if (!p.solved) return false
     }
     return hasActive
+  }
+
+  private activeHeldCategoryIds(room: InternalRoom): Set<number> {
+    const held = new Set<number>()
+    for (const p of room.players) {
+      if (!p.left && !p.eliminated && p.selectedWord) {
+        held.add(p.selectedWord.id)
+      }
+    }
+    return held
   }
 
   private sampleFromPool(pool: number[], count: number, out: number[]): number {
@@ -822,13 +1032,18 @@ export class MultiplayerEngine {
     return take
   }
 
-  private drawOffers(room: InternalRoom, player: InternalPlayer, roundOfferedIds: Set<number>): Offers {
+  private pickFairCategories(
+    room: InternalRoom,
+    player: InternalPlayer,
+    excludeIds: Set<number>,
+    count: number
+  ): number[] {
     const tier1: number[] = [] // round-disjoint + player-unseen + globally unused
     const tier2: number[] = [] // round-disjoint + player-unseen + globally seen earlier
     let anyGlobalUnused = 0
 
     for (let id = 0; id < categories.length; id++) {
-      if (roundOfferedIds.has(id)) continue
+      if (excludeIds.has(id)) continue
       const globalUsed = room.usedCategoryIds.has(id)
       if (!globalUsed) anyGlobalUnused++
       if (player.offeredCategoryIds.has(id)) continue
@@ -837,39 +1052,49 @@ export class MultiplayerEngine {
     }
 
     const picked: number[] = []
-    const take1 = this.sampleFromPool(tier1, 3, picked)
+    const take1 = this.sampleFromPool(tier1, count, picked)
 
-    if (picked.length < 3) {
+    if (picked.length < count) {
       // Smoothly cycle the global pool once exhausted while keeping round-disjoint + player-fresh offers.
       if (anyGlobalUnused <= take1) {
-        room.usedCategoryIds = new Set(roundOfferedIds)
+        room.usedCategoryIds = new Set(excludeIds)
       }
-      this.sampleFromPool(tier2, 3 - picked.length, picked)
+      this.sampleFromPool(tier2, count - picked.length, picked)
     }
 
-    if (picked.length < 3) {
-      // Only clear a player's personal history if fewer than 3 eligible words remain across all 345 categories.
+    if (picked.length < count) {
+      // Only clear a player's personal history if fewer than `count` eligible words remain across all 345 categories.
       player.offeredCategoryIds.clear()
       const freshGlobal: number[] = []
       const seenGlobal: number[] = []
       for (let id = 0; id < categories.length; id++) {
-        if (roundOfferedIds.has(id) || picked.includes(id)) continue
+        if (excludeIds.has(id) || picked.includes(id)) continue
         if (!room.usedCategoryIds.has(id)) freshGlobal.push(id)
         else seenGlobal.push(id)
       }
-      this.sampleFromPool(freshGlobal, 3 - picked.length, picked)
-      if (picked.length < 3) {
-        this.sampleFromPool(seenGlobal, 3 - picked.length, picked)
+      this.sampleFromPool(freshGlobal, count - picked.length, picked)
+      if (picked.length < count) {
+        this.sampleFromPool(seenGlobal, count - picked.length, picked)
       }
     }
 
     for (const id of picked) {
-      roundOfferedIds.add(id)
+      excludeIds.add(id)
       player.offeredCategoryIds.add(id)
       room.usedCategoryIds.add(id)
     }
 
+    return picked
+  }
+
+  private drawOffers(room: InternalRoom, player: InternalPlayer, roundOfferedIds: Set<number>): Offers {
+    const picked = this.pickFairCategories(room, player, roundOfferedIds, 3)
     return offers([picked[0], picked[1], picked[2]])
+  }
+
+  private drawSingleWord(room: InternalRoom, player: InternalPlayer, excludeIds: Set<number>): Choice {
+    const [id] = this.pickFairCategories(room, player, excludeIds, 1)
+    return { id, label: categories[id] }
   }
 
   private addPlayer(room: InternalRoom, player: InternalPlayer): void {
@@ -907,6 +1132,10 @@ export class MultiplayerEngine {
       solved: false,
       solvedTick: null,
       roundPoints: 0,
+      eliminated: false,
+      eliminatedRound: null,
+      solvedCount: 0,
+      lastSkipAt: null,
       lastAcceptedTick: 0,
       disconnectTimer: null,
     }
@@ -964,7 +1193,13 @@ export class MultiplayerEngine {
       solved: p.solved,
       solvedTick: p.solvedTick,
       roundPoints: p.roundPoints,
+      eliminated: p.eliminated,
+      eliminatedRound: p.eliminatedRound,
+      solvedCount: p.solvedCount,
     }))
+
+    const effectiveRound = Math.max(1, room.round)
+    const durationSec = roundDurationForRound(room.settings, effectiveRound)
 
     return {
       code: room.code,
@@ -972,13 +1207,23 @@ export class MultiplayerEngine {
       hostId: room.hostId,
       settings: { ...room.settings },
       round: room.round,
-      totalRounds: room.settings.roundCount,
-      totalTicks: totalTicksForDuration(room.settings.roundDurationSec),
+      totalRounds: room.settings.mode === 'time_attack' ? 1 : room.settings.roundCount,
+      totalTicks: totalTicksForDuration(durationSec),
       phaseEndsAt: room.phaseEndsAt,
       roundStartAt: room.roundStartAt,
       players,
       roundSummary: room.roundSummary,
-      leaderboard: sortLeaderboard(players.map(p => ({ id: p.id, name: p.name, score: p.score }))),
+      leaderboard: sortLeaderboard(
+        players.map(p => ({
+          id: p.id,
+          name: p.name,
+          score: p.score,
+          eliminated: p.eliminated,
+          eliminatedRound: p.eliminatedRound,
+          solvedCount: p.solvedCount,
+        })),
+        room.settings.mode
+      ),
     }
   }
 

@@ -2,15 +2,14 @@ import { useEffect, useRef, useState } from 'react'
 import { Surface } from '../canvas/Surface'
 import type { Drawing } from '../../../../packages/shared/game.ts'
 import {
+  AiGuessChat,
   DoodleNetRuntime,
+  InferenceScheduler,
   type InferenceBackend,
   type ModelSnapshot,
-} from '../ai/model.ts'
-import {
-  InferenceScheduler,
+  type PreprocessMode,
   type SchedulerState,
-} from '../ai/scheduler.ts'
-import type { PreprocessMode } from '../ai/preprocess.ts'
+} from '../ai/index.ts'
 import './inference.css'
 
 type BackendChoice = 'auto' | InferenceBackend
@@ -63,6 +62,7 @@ export function InferencePlayground() {
     inferenceCount: 0,
     skippedCount: 0,
     discardedCount: 0,
+    chatLog: [],
   })
 
   useEffect(() => {
@@ -144,6 +144,14 @@ export function InferencePlayground() {
         : 'Analyzing…'
 
   const activeTensorCount = schedState.tensorCount ?? modelState.tensorCount
+  const chatStatus =
+    modelState.status === 'ready'
+      ? schedState.running
+        ? 'Live · 500ms'
+        : 'Paused'
+      : modelState.status === 'loading'
+        ? 'Loading model…'
+        : 'Offline'
 
   return (
     <div className="inf-root">
@@ -170,7 +178,7 @@ export function InferencePlayground() {
         </div>
       )}
 
-      <div className="inf-grid">
+      <div className="inf-stage">
         <div className="inf-canvas-card">
           <div className="inf-canvas-wrap">
             <Surface ref={pen} />
@@ -211,40 +219,52 @@ export function InferencePlayground() {
           </div>
         </div>
 
-        <div className="inf-panel" aria-live="polite">
-          <div className="inf-guess-box">
-            <div className="inf-guess-label">Current AI Guess</div>
-            <div className="inf-guess-value" data-testid="current-guess">
-              {schedState.displayedGuess ? schedState.displayedGuess.label : '—'}
-            </div>
-            <div className="inf-guess-sub" data-testid="guess-confidence">
-              {schedState.displayedGuess
-                ? `${formatPct(schedState.displayedGuess.confidence)} · ${guessStatus}`
-                : guessStatus}
-            </div>
-          </div>
+        <AiGuessChat
+          entries={schedState.chatLog}
+          title="AI Guess Chat"
+          status={chatStatus}
+          emptyHint="Draw on the whiteboard — DoodleNet guesses every 0.5s."
+          className="inf-chat-card"
+        />
+      </div>
 
-          <div className="inf-guess-label" style={{ marginBottom: '0.4rem' }}>
-            Top 5 Predictions
+      <div className="inf-panel" aria-live="polite">
+        <div className="inf-telemetry-grid">
+          <div className="inf-telemetry-col">
+            <div className="inf-guess-box">
+              <div className="inf-guess-label">Current AI Guess</div>
+              <div className="inf-guess-value" data-testid="current-guess">
+                {schedState.displayedGuess ? schedState.displayedGuess.label : '—'}
+              </div>
+              <div className="inf-guess-sub" data-testid="guess-confidence">
+                {schedState.displayedGuess
+                  ? `${formatPct(schedState.displayedGuess.confidence)} · ${guessStatus}`
+                  : guessStatus}
+              </div>
+            </div>
+
+            <div className="inf-guess-label" style={{ marginBottom: '0.4rem' }}>
+              Top 5 Predictions
+            </div>
+            <ol className="inf-top5" data-testid="top5-list">
+              {schedState.top5.length === 0 ? (
+                <li className="inf-guess-sub">Draw on the canvas to run DoodleNet locally.</li>
+              ) : (
+                schedState.top5.map(item => (
+                  <li key={item.id} className="inf-top5-row" data-testid="top5-item">
+                    <span>{item.label}</span>
+                    <span>{formatPct(item.confidence)}</span>
+                    <div className="inf-bar-track">
+                      <div
+                        className="inf-bar-fill"
+                        style={{ width: `${Math.min(100, item.confidence * 100)}%` }}
+                      />
+                    </div>
+                  </li>
+                ))
+              )}
+            </ol>
           </div>
-          <ol className="inf-top5" data-testid="top5-list">
-            {schedState.top5.length === 0 ? (
-              <li className="inf-guess-sub">Draw on the canvas to run DoodleNet locally.</li>
-            ) : (
-              schedState.top5.map(item => (
-                <li key={item.id} className="inf-top5-row" data-testid="top5-item">
-                  <span>{item.label}</span>
-                  <span>{formatPct(item.confidence)}</span>
-                  <div className="inf-bar-track">
-                    <div
-                      className="inf-bar-fill"
-                      style={{ width: `${Math.min(100, item.confidence * 100)}%` }}
-                    />
-                  </div>
-                </li>
-              ))
-            )}
-          </ol>
 
           <dl className="inf-metrics">
             <div className="inf-metric">
