@@ -1,4 +1,5 @@
 import { test, expect, type Browser, type Page, type TestInfo } from '@playwright/test'
+import { typeName } from './typeName.ts'
 
 const SHOTS = process.env.LIVE_GAME_SHOTS
 
@@ -33,7 +34,7 @@ async function openPlayer(browser: Browser, info: TestInfo, name: string, path =
   })
   await page.goto(path)
   await expect(async () => {
-    await page.getByLabel('Player name').fill(name)
+    await typeName(page, name)
     await expect(page.getByLabel('Player name')).toHaveValue(name, { timeout: 500 })
   }).toPass()
   return { page, word: () => word.label, solve: () => solve() }
