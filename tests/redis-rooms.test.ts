@@ -188,7 +188,7 @@ test('a match survives its instance going away, and the player resumes on anothe
 })
 
 test('players resume with fresh state when an instance may have missed updates', options, async t => {
-  if (process.env.REDIS_URL) return t.skip('cannot stop a Redis this test does not own')
+  if (process.env.REDIS_URL && !process.env.CI) return t.skip('would disconnect other users of this Redis')
   const url = await redisUrl(t)
   const server = await startServer(t, url, prefix())
   const host = player(t, server.address)

@@ -18,6 +18,7 @@ async function shot(page: Page, info: TestInfo, name: string) {
 
 async function createRoom(page: Page, name: string): Promise<string> {
   await page.getByLabel('Player name').fill(name)
+  await expect(page.getByLabel('Player name')).toHaveValue(name)
   await page.getByRole('button', { name: 'Create room' }).click()
   const code = (await page.getByTestId('room-code').textContent())!
   expect(code).toMatch(/^[A-Z2-9]{6}$/)
@@ -93,10 +94,14 @@ test('Battle Royale crowns the last player when the rival leaves, and a bad code
   await rival.getByLabel('Room code').fill('ZZZZZZ')
   await rival.getByRole('button', { name: 'Join room' }).click()
   await expect(rival.getByRole('alert')).toContainText('does not exist')
+  await rival.getByRole('button', { name: 'Create a room instead' }).click()
+  await expect(rival.getByRole('alert')).toHaveCount(0)
+  await rival.getByRole('button', { name: 'Join with a code' }).click()
   await rival.getByLabel('Room code').fill(code)
   await rival.getByRole('button', { name: 'Join room' }).click()
   await expect(rival.getByRole('alert')).toHaveCount(0)
 
+  await expect(rival, 'a used invite must not outrank the seat on refresh').toHaveURL(/\/play\/$/)
   await host.getByRole('button', { name: 'Start game' }).click({ timeout: 20_000 })
   await expect(rival.getByTestId('word-offer')).toHaveCount(3)
   rival.once('dialog', dialog => void dialog.accept())
@@ -126,7 +131,8 @@ test('home and drawing fit small phones in both orientations', async ({ browser 
     for (const visible of [host.locator('canvas'), host.getByRole('button', { name: 'Clear' }), host.getByRole('button', { name: 'Skip word' })]) {
       await expect(visible).toBeInViewport({ ratio: 1 })
     }
-    if (height > 568) await expect(host.getByTestId('ai-guess-chat-feed')).toBeInViewport({ ratio: 1 })
+    // The whole chat box, not the feed inside it: WebKit rounds the box's clip edge and reports the feed as 99.9% visible.
+    if (height > 568) await expect(host.locator('.aichat-root')).toBeInViewport({ ratio: 1 })
     const panel = (await host.getByRole('region', { name: 'Drawing round' }).boundingBox())!
     const skip = (await host.getByRole('button', { name: 'Skip word' }).boundingBox())!
     expect(panel.x + panel.width - skip.x - skip.width, 'controls stay inside the panel').toBeGreaterThan(8)

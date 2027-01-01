@@ -2,7 +2,7 @@
 
 Everyone draws. Each device guesses its own sketch with DoodleNet. A successful match earns more points the earlier it happens.
 
-**Status** — The game is playable end to end with 2–32 players in four modes. Run `npm run server` and `npm run dev`, then open `/play/` in two tabs. `/preview/play` is the same game with developer telemetry, and `/preview/inference` shows the AI without a server. See [hosting](docs/deploy.md) to run it from one address.
+**Status** — The game is playable end to end with 2–32 players in four modes. Run `npm run server` and `npm run dev`, then open `/play/` in two tabs. `/preview/play` is the same game with developer telemetry, and `/preview/inference` shows the AI without a server. See [deploying to Vercel](docs/deploy.md) to put it online.
 
 ## Start independently
 
