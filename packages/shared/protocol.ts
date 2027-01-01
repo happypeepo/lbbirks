@@ -8,6 +8,9 @@ import {
   type PublicRoomState,
 } from './state.ts'
 
+/** Vercel serves `api/socket-io.ts` here, so every environment uses the same path. */
+export const SOCKET_PATH = '/api/socket-io/socket.io'
+
 export type ErrorCode =
   | 'INVALID_PAYLOAD'
   | 'ROOM_NOT_FOUND'
@@ -30,6 +33,7 @@ export type ErrorCode =
   | 'INVALID_RECONNECT'
   | 'SKIP_COOLDOWN'
   | 'PLAYER_ELIMINATED'
+  | 'SERVER_UNAVAILABLE'
 
 export type AckErr = { ok: false; code: ErrorCode; message: string }
 export type AckOk<T extends object = object> = { ok: true } & T
