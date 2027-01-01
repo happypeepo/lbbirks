@@ -55,7 +55,7 @@ async function match(mode: GameMode, roundCount = 1) {
       onPlayerPrivate: (socket, state) => void (mine[socket] = state),
       onDrawing: (_, drawing) => void announced.push(drawing),
     },
-  })
+  }, () => {})
   const settings = { mode, roundCount, roundDurationSec: 180, countdownMs: 0, roundResultsMs: 30_000 }
   const created = await rooms.enter('a', null, (engine, id) => engine.createRoom(id, 'Ari', settings))
   assert.ok(created.ok)

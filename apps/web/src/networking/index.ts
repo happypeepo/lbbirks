@@ -26,6 +26,7 @@ export {
   type RoomProviderProps,
 } from './hooks.ts'
 export { useRoundDrawings } from './useRoundDrawings.ts'
+export { useShareDrawing, useWatchedDrawing } from './spectating.ts'
 export {
   SyncedInferenceDriver,
   useDrawingInference,

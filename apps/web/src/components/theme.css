@@ -40,5 +40,12 @@ main footer button:first-child, main .lb .lb-choice:nth-child(1), main .lb .lb-b
 main .lb .lb-choice:nth-child(2), main .lb .lb-btn-ghost, .cm-page .cm-btn-secondary { background: #74d5ff }
 main .lb .lb-choice:disabled { background: var(--lb-disabled); box-shadow: none }
 main .lb :focus-visible, button:focus-visible { outline: 3px solid #d23f7c; outline-offset: 3px }
+/* The drawing tools stay paper white, so the picked one and the ink colors stand out. */
+.inf-root .drawing-toolbar button, .cm-page .drawing-toolbar button { background: #fff; box-shadow: none }
 main canvas { max-width: 100% }
-@media (max-height: 500px) { main { margin: 0 auto; padding-block: .3rem } }
+@media (max-height: 500px) { main { margin: 0 auto; padding-block: .3rem }
+  .inf-root { margin-block: 0; border-block: 0 }
+  .inf-root .drawing-toolbar { display: flex; flex-wrap: nowrap; justify-content: start; padding: 4px; overflow-x: auto }
+  .inf-root .drawing-tool-group { display: flex; flex: none; flex-wrap: nowrap }
+  .inf-root .drawing-toolbar button { flex: none }
+}

@@ -6,6 +6,7 @@
 - A 60-second round has 120 synchronized 500 ms ticks. Ignore blank canvases. Choose only the highest probability across all labels. Accept at least 70% before tick 60 and at least 35% from tick 60 through 120. Recheck cached probabilities even without new ink. Suppress consecutive duplicate displays.
 - Server checks player, round, tick, confidence and private target. Lock each player's first correct guess. Proposed points are 100 + round(400 × (120 − tick) / 120). Equal ticks score equally. Misses earn zero. Finish when everyone succeeds or time expires. Highest total after ten rounds wins.
 - Client predictions can be tampered with. Treat scores as casual. Never stream canvas images for inference.
+- Players who are done, or knocked out, watch someone who is still drawing. Strokes are sent only while somebody watches, and never with the word. Time Attack has no watching.
 - After Classic works on phones, consider Blind Race, Minimalist, AI vs Humans, Telephone, Fool the AI and Co-op.
 
 ## Other modes

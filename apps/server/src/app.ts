@@ -5,6 +5,8 @@ import { categories, tickMs } from '../../../packages/shared/game.ts'
 import {
   SOCKET_PATH,
   validateClockSync,
+  validateDrawingShare,
+  validateDrawingWatch,
   validateGuessSubmit,
   validatePlayerSetModelReady,
   validatePlayerSetReady,
@@ -22,7 +24,8 @@ import {
 import type { EngineOptions } from './engine.ts'
 import { RedisRooms } from './redisRooms.ts'
 import { listDrawings, submitDrawing } from './drawings.ts'
-import { LocalRooms, type RoomAction, type Rooms } from './rooms.ts'
+import { LocalRooms, type DeliverDrawing, type RoomAction, type Rooms } from './rooms.ts'
+import { Spectating, tooSoon } from './spectating.ts'
 
 export type AppOptions = {
   engine?: Omit<EngineOptions, 'hooks'>
@@ -63,7 +66,7 @@ export function createApp(options: AppOptions = {}) {
     // Long-polling needs every request to reach the same instance, which Vercel does not promise.
     transports: ['websocket'],
     serveClient: false,
-    // Keep wire payloads tiny (no image/canvas blobs ever) and mobile NAT/handoff friendly.
+    // Keep wire payloads tiny (drawings travel as strokes, never as images) and mobile NAT/handoff friendly.
     maxHttpBufferSize: MAX_HTTP_BUFFER_BYTES,
     pingInterval: PING_INTERVAL_MS,
     pingTimeout: PING_TIMEOUT_MS,
@@ -71,6 +74,10 @@ export function createApp(options: AppOptions = {}) {
   })
   const config = { categories: categories.length, tickMs }
 
+  const spectating = new Spectating(io)
+  const deliver: DeliverDrawing = (socketIds, drawing) => {
+    for (const id of socketIds) io.to(id).emit('drawing:live', drawing)
+  }
   const engineOptions: EngineOptions = {
     ...options.engine,
     hooks: {
@@ -91,16 +98,18 @@ export function createApp(options: AppOptions = {}) {
         io.in(event.roomCode).socketsLeave(event.roomCode)
       },
       onSocketDetached: (socketId, roomCode) => {
+        spectating.forget(socketId)
         io.sockets.sockets.get(socketId)?.leave(roomCode)
       },
+      onAudience: (socketId, audience) => spectating.setAudience(socketId, audience),
     },
   }
   const rooms: Rooms = options.redis
-    ? new RedisRooms(options.redis.url, engineOptions, options.redis.prefix, () => {
+    ? new RedisRooms(options.redis.url, engineOptions, options.redis.prefix, deliver, () => {
         // Dropping the transport makes each client reconnect and resume with fresh state.
         for (const socket of io.sockets.sockets.values()) socket.conn.close()
       })
-    : new LocalRooms(engineOptions)
+    : new LocalRooms(engineOptions, deliver)
 
   async function attachSocketToRoom(
     socket: Socket<ClientToServerEvents, ServerToClientEvents>,
@@ -248,6 +257,34 @@ export function createApp(options: AppOptions = {}) {
       act(ack, (engine, id) => engine.submitGuess(id, parsed.value))
     })
 
+    const watchTooSoon = tooSoon()
+    socket.on('drawing:watch', (raw, ack) => {
+      const parsed = validateDrawingWatch(raw)
+      if (!parsed.ok) {
+        reply(ack, { ok: false, code: 'INVALID_PAYLOAD', message: parsed.message })
+        return
+      }
+      if (watchTooSoon()) {
+        reply(ack, { ok: false, code: 'RATE_LIMITED', message: 'Switching too fast. Try again.' })
+        return
+      }
+      act(ack, (engine, id) => engine.watchPlayer(id, parsed.value))
+    })
+
+    const shareTooSoon = tooSoon()
+    socket.on('drawing:share', (raw, ack) => {
+      if (shareTooSoon()) {
+        reply(ack, { ok: false, code: 'RATE_LIMITED', message: 'Drawing sent too often' })
+        return
+      }
+      const parsed = validateDrawingShare(raw)
+      if (!parsed.ok) {
+        reply(ack, { ok: false, code: 'INVALID_PAYLOAD', message: parsed.message })
+        return
+      }
+      answer(ack, () => spectating.share(socket.id, parsed.value, rooms))
+    })
+
     socket.on('drawing:submit', (raw, ack) => {
       const parsed = validateDrawingSubmit(raw)
       if (!parsed.ok) {
@@ -275,6 +312,7 @@ export function createApp(options: AppOptions = {}) {
     })
 
     socket.on('disconnect', () => {
+      spectating.forget(socket.id)
       void inOrder(() => rooms.disconnect(socket.id)).catch(logFailure)
     })
   })

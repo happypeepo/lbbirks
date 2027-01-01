@@ -8,6 +8,10 @@ import {
   type ClientToServerEvents,
   type ClockSyncAck,
   type DrawingListAck,
+  type DrawingLiveEvent,
+  type DrawingSharePayload,
+  type DrawingWatchedEvent,
+  type DrawingWatchPayload,
   type ErrorCode,
   type GuessSubmitAck,
   type GuessSubmitPayload,
@@ -51,6 +55,10 @@ export type RoomStoreSnapshot = {
   lastSolved: PlayerSolvedEvent | null
   /** Finished drawings of the latest round whose gallery opened. */
   drawings: readonly RoundDrawing[]
+  /** Set while someone watches this player draw. A new object means: send the drawing again. */
+  watched: DrawingWatchedEvent | null
+  /** The latest drawing of the player being watched. */
+  liveDrawing: DrawingLiveEvent | null
   lastError: { code: ErrorCode; message: string } | null
   clock: ClockSyncSnapshot
 }
@@ -177,6 +185,8 @@ export class RoomStore {
       storedSession: readStoredSession(this.storage, this.storageKey),
       lastSolved: null,
       drawings: [],
+      watched: null,
+      liveDrawing: null,
       lastError: null,
       clock: this.clockSync.getSnapshot(),
     }
@@ -476,6 +486,14 @@ export class RoomStore {
     return res
   }
 
+  watchPlayer(payload: DrawingWatchPayload): Promise<AckResult> {
+    return this.emitAck('drawing:watch', payload)
+  }
+
+  shareDrawing(payload: DrawingSharePayload): Promise<AckResult> {
+    return this.emitAck('drawing:share', payload)
+  }
+
   /** A drawing that arrives too late is only missing from the gallery, so the player is not told. */
   submitDrawing(round: number, categoryId: number, strokes: SharedStroke[]): Promise<AckResult> {
     return this.emitAck('drawing:submit', { round, categoryId, strokes })
@@ -539,7 +557,7 @@ export class RoomStore {
     this.socket.on('disconnect', () => {
       this.stopSyncTimer()
       if (this.disposed) return
-      this.updateSnapshot({ connection: 'reconnecting' })
+      this.updateSnapshot({ connection: 'reconnecting', watched: null })
     })
 
     this.socket.on('connect_error', () => {
@@ -560,7 +578,7 @@ export class RoomStore {
       this.updateSnapshot({
         room,
         ...(clearSolved ? { lastSolved: null } : {}),
-        ...(phaseChanged ? { lastError: null } : {}),
+        ...(phaseChanged ? { lastError: null, liveDrawing: null } : {}),
       })
     })
 
@@ -583,6 +601,16 @@ export class RoomStore {
     this.socket.on('round:playerSolved', event => {
       if (this.disposed) return
       this.updateSnapshot({ lastSolved: event })
+    })
+
+    this.socket.on('drawing:watched', event => {
+      if (this.disposed) return
+      this.updateSnapshot({ watched: event.watched ? event : null })
+    })
+
+    this.socket.on('drawing:live', liveDrawing => {
+      if (this.disposed) return
+      this.updateSnapshot({ liveDrawing })
     })
 
     this.socket.on('round:drawing', drawing => {
@@ -747,6 +775,8 @@ export class RoomStore {
       storedSession: null,
       lastSolved: null,
       drawings: [],
+      watched: null,
+      liveDrawing: null,
     })
   }
 

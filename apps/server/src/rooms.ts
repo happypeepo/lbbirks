@@ -1,10 +1,13 @@
 import { addDrawing, type RoundDrawing } from '../../../packages/shared/drawings.ts'
-import type { AckResult, ClockSyncAck, RoomSessionAck } from '../../../packages/shared/protocol.ts'
+import type { AckResult, ClockSyncAck, DrawingLiveEvent, RoomSessionAck } from '../../../packages/shared/protocol.ts'
 import type { PublicRoomState } from '../../../packages/shared/state.ts'
 import { MultiplayerEngine, type EngineOptions } from './engine.ts'
 
 /** Runs one player action. `id` is how the engine knows the socket, which can differ from `socket.id`. */
 export type RoomAction<T extends object> = (engine: MultiplayerEngine, id: string) => AckResult<T>
+
+/** Hands a live drawing to sockets connected to this process. */
+export type DeliverDrawing = (socketIds: string[], drawing: DrawingLiveEvent) => void
 
 export interface Rooms {
   /** Act in the room the socket is already in. */
@@ -16,6 +19,8 @@ export interface Rooms {
     action: RoomAction<RoomSessionAck>
   ): Promise<AckResult<RoomSessionAck>>
   disconnect(socketId: string): Promise<void>
+  /** Passes a live drawing on without storing it. Sockets go by the ids the engine knows. */
+  relayDrawing(socketIds: string[], drawing: DrawingLiveEvent): Promise<void>
   roomCodeOf(socketId: string): string | null
   roomState(code: string): Promise<PublicRoomState | null>
   /** Keeps a drawing for the gallery, and announces it if the round is already over. */
@@ -31,9 +36,11 @@ export class LocalRooms implements Rooms {
   private readonly engine: MultiplayerEngine
   private readonly gallery = new Map<string, RoundDrawing[]>()
   private readonly options: EngineOptions
+  private readonly deliver: DeliverDrawing
 
-  constructor(options: EngineOptions) {
+  constructor(options: EngineOptions, deliver: DeliverDrawing) {
     this.options = options
+    this.deliver = deliver
     this.engine = new MultiplayerEngine({
       ...options,
       hooks: {
@@ -56,6 +63,10 @@ export class LocalRooms implements Rooms {
 
   async disconnect(socketId: string) {
     this.engine.handleDisconnect(socketId)
+  }
+
+  async relayDrawing(socketIds: string[], drawing: DrawingLiveEvent) {
+    this.deliver(socketIds, drawing)
   }
 
   roomCodeOf(socketId: string) {

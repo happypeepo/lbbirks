@@ -18,6 +18,7 @@ import {
   useRoom,
   useRoundDrawings,
   useRoundTimer,
+  useShareDrawing,
   useWordSelection,
 } from '../networking/index.ts'
 import { Critter, Icon, Logo, palette, type Look } from '../split/Art.tsx'
@@ -25,6 +26,7 @@ import { AvatarPicker, clickSound, Countdown } from '../split/Controls.tsx'
 import { Gallery } from './Gallery.tsx'
 import { deal, saveSketch, type Practice } from './practice.ts'
 import { useOneStroke } from './useOneStroke.ts'
+import { Watch } from './Watch.tsx'
 
 const MODE_HINTS: Record<GameMode, string> = {
   classic: 'The faster the AI recognizes your drawing, the more you score.',
@@ -86,6 +88,8 @@ export function Game() {
   const [skipCooling, setSkipCooling] = useState(false)
 
   const canDraw = !game.eliminated && (game.mode === 'time_attack' || !game.solved)
+  const watching = game.phase === 'DRAWING' && !canDraw
+  useShareDrawing(drawingRef)
   const stroke = useOneStroke(game.mode === 'one_stroke' && canDraw, `${game.phase}:${game.round}`)
 
   // Return to the match after a refresh, unless this tab just opened an invite to another room.
@@ -375,10 +379,11 @@ export function Game() {
         {(solo || game.phase === 'DRAWING') && (
           <section className="panel arena" aria-label="Drawing round">
             <div className="row">
-              <h1 data-testid="target">{game.eliminated ? 'You’re out' : `Draw ${solo?.target.label ?? game.selectedWord?.label ?? ''}`}</h1>
+              <h1 data-testid="target">{game.eliminated ? 'You’re out' : watching ? `The AI got it! +${points(game.roundPoints)}` : `Draw ${solo?.target.label ?? game.selectedWord?.label ?? ''}`}</h1>
               {solo ? <Countdown seconds={roundTicks * tickMs / 1000} onEnd={finishPractice} /> : clock}
             </div>
-            <div className="board" {...stroke.handlers}>
+            {watching && <Watch avatarFor={avatarFor} />}
+            <div className="board" hidden={watching} {...stroke.handlers}>
               <Surface
                 ref={drawingRef}
                 disabled={!canDraw || stroke.locked}
@@ -386,17 +391,13 @@ export function Game() {
                 roundId={solo ? solo.startedAt : `${game.round}:${game.selectedWord?.id}`}
                 undoable={game.mode !== 'one_stroke'}
               />
-              {(!canDraw || stroke.locked) && (
+              {stroke.locked && (
                 <div className="lock" data-testid="board-lock" role="status">
-                  <span>{game.eliminated
-                    ? 'Watch the others finish'
-                    : stroke.locked
-                      ? 'Stroke used. Clear to try again.'
-                      : `The AI got it! +${points(game.roundPoints)}`}</span>
+                  <span>Stroke used. Clear to try again.</span>
                 </div>
               )}
             </div>
-            <div className="side">
+            <div className="side" hidden={watching}>
               <div className="row">
                 <button
                   className="key"
