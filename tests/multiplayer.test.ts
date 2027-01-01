@@ -1729,3 +1729,42 @@ test('P1 mode battle_royale: 24-player shrinking timers, unsolved & slowest-tick
   engine.dispose()
   assert.equal(clock.pendingCount(), 0)
 })
+
+test('P1 mode battle_royale ends as soon as leavers leave at most one contender, in every live phase', () => {
+  for (const phase of ['WORD_SELECTION', 'COUNTDOWN', 'DRAWING', 'ROUND_RESULTS'] as const) {
+    const clock = new FakeClock(700_000)
+    const privateBySocket = new Map<string, PrivatePlayerState>()
+    const engine = new MultiplayerEngine({
+      clock,
+      rng: makeRng(99),
+      tokenFactory: makeTokenFactory(),
+      hooks: { onPlayerPrivate: (socketId, state) => privateBySocket.set(socketId, state) },
+    })
+    const created = engine.createRoom('a', 'Ari', {
+      mode: 'battle_royale',
+      wordSelectionMs: 5_000,
+      countdownMs: 1_000,
+      roundResultsMs: 1_000,
+    })
+    assert.ok(created.ok)
+    const code = created.room.code
+    for (const id of ['b', 'c']) assert.ok(engine.joinRoom(id, code, id).ok)
+    for (const id of ['a', 'b', 'c']) engine.setModelReady(id, true)
+    assert.ok(engine.startMatch('a').ok)
+
+    if (phase !== 'WORD_SELECTION') clock.advanceBy(5_000)
+    if (phase === 'DRAWING' || phase === 'ROUND_RESULTS') clock.advanceBy(1_000)
+    if (phase === 'ROUND_RESULTS') clock.advanceBy(60_000)
+    assert.equal(engine.getRoomState(code)!.phase, phase)
+
+    engine.leaveRoom('b')
+    assert.equal(engine.getRoomState(code)!.phase, phase, 'two contenders keep playing')
+    engine.leaveRoom('c')
+
+    const done = engine.getRoomState(code)!
+    assert.equal(done.phase, 'GAME_RESULTS', `last leaver during ${phase} ends the match`)
+    assert.deepEqual(done.leaderboard.filter(p => p.rank === 1).map(p => p.name), ['Ari'])
+    engine.dispose()
+    assert.equal(clock.pendingCount(), 0)
+  }
+})

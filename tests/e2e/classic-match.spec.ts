@@ -224,6 +224,14 @@ test('two-player Classic match lifecycle, word privacy, live local inference, ro
     await pageB.getByTestId('word-offer').first().click()
     await expect(pageA.getByTestId('secret-target')).toBeVisible({ timeout: 10_000 })
 
+    // Right-clicks and extra fingers draw nothing, so they must not use up the stroke.
+    for (const extra of [{ button: 2, isPrimary: true }, { button: 0, isPrimary: false }]) {
+      for (const type of ['pointerdown', 'pointerup']) {
+        await pageA.locator('canvas').dispatchEvent(type, { bubbles: true, pointerId: 9, ...extra })
+      }
+    }
+    await expect(pageA.getByTestId('one-stroke-locked')).toBeHidden()
+
     await drawSketch(pageA, isTouch)
     await expect(pageA.getByTestId('one-stroke-locked')).toBeVisible({ timeout: 5_000 })
     await pageA.getByRole('button', { name: 'Clear' }).click()

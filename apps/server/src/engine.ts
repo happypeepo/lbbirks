@@ -930,6 +930,16 @@ export class MultiplayerEngine {
     }
 
     if (explicitLeave) {
+      const liveMatch = room.phase !== 'LOBBY' && room.phase !== 'GAME_RESULTS'
+      if (
+        liveMatch &&
+        room.settings.mode === 'battle_royale' &&
+        room.players.filter(p => !p.eliminated && !p.left).length <= 1
+      ) {
+        this.finishRound(room, 'timeout')
+        return
+      }
+
       if (room.phase === 'WORD_SELECTION' && this.allActiveSelected(room)) {
         this.enterCountdown(room)
         return

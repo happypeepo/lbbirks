@@ -129,6 +129,11 @@ export class SyncedInferenceDriver {
     this.emit()
   }
 
+  /** Lets an unchanged drawing submit again after the server or network rejected its guess. */
+  allowResubmit(): void {
+    this.lastSubmittedFingerprint = null
+  }
+
   clearCanvasCache(systemMessage = 'Canvas cleared'): void {
     this.epoch++
     this.lastFingerprint = null
@@ -542,7 +547,11 @@ export function useDrawingInference({
             { suppressRaceError: true }
           )
           .then(res => {
-            if (!res.ok || !res.matched) return
+            if (!res.ok) {
+              driver.allowResubmit()
+              return
+            }
+            if (!res.matched) return
             const matchedText = `Matched "${guess.label}"! +${res.points} pts`
             if (!cancelled) {
               driver.appendChatEntry(matchedText, 'matched', {

@@ -194,6 +194,8 @@ test('RoomStore integrates end-to-end with Fastify/Socket.IO server including re
     waitForSnapshot(hostStore, s => s.room?.phase === 'DRAWING'),
     waitForSnapshot(guestStore, s => s.room?.phase === 'DRAWING'),
   ])
+  // The phase event can precede the client's estimated round start by a few milliseconds.
+  await t.waitFor(() => hostStore.getLogicalTick() >= 1, { interval: 5, timeout: 500 })
   assert.ok(hostStore.getLogicalTick() >= 1)
 
   // Simulate guest tab reload: dispose old guestStore and create a fresh RoomStore sharing storage2
@@ -523,4 +525,38 @@ test('RoomStore supports Time Attack word:skip and rapid multi-word solve over r
     assert.notEqual(skipped.nextWord.id, solve.nextWord.id)
     assert.equal(s1.getSnapshot().privateState?.selectedWord?.id, skipped.nextWord.id)
   }
+})
+
+test('SyncedInferenceDriver resubmits an unchanged drawing only after its guess was rejected', async () => {
+  const data = new Uint8ClampedArray(64 * 64 * 4)
+  for (let i = 16 * 64; i < 48 * 64; i++) data[i * 4 + 3] = i % 64 > 16 && i % 64 < 48 ? 255 : 0
+  const scores = new Float32Array(345)
+  scores[6] = 0.9
+  let tick = 1
+  let classifyCalls = 0
+  const submitted: number[] = []
+  const driver = new SyncedInferenceDriver({
+    getSnapshot: () => ({ data, width: 64, height: 64 }),
+    getLogicalTick: () => tick,
+    getTotalTicks: () => 120,
+    yieldToMain: async () => {},
+    classify: async () => {
+      classifyCalls++
+      return { scores, latencyMs: 1, tensorCount: 0, top5: [] }
+    },
+    onQualifyingGuess: guess => submitted.push(guess.tick),
+  })
+
+  await driver.pollTick()
+  tick = 2
+  await driver.pollTick()
+  assert.deepEqual(submitted, [1], 'an accepted guess is not repeated')
+
+  driver.allowResubmit()
+  tick = 3
+  await driver.pollTick()
+  tick = 4
+  await driver.pollTick()
+  assert.deepEqual(submitted, [1, 3], 'a rejected guess is retried once with a fresh tick')
+  assert.equal(classifyCalls, 1, 'retry reuses cached scores')
 })

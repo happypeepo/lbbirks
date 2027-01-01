@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import type { Drawing } from '../../../../packages/shared/game.ts'
 import { GAME_MODES, MAX_PLAYERS, MIN_PLAYERS, type GameMode } from '../../../../packages/shared/state.ts'
 import { AiGuessChat } from '../ai/index.ts'
@@ -44,11 +44,11 @@ function ClassicMatchInner() {
   const [copied, setCopied] = useState(false)
   const [playersExpanded, setPlayersExpanded] = useState<boolean | null>(null)
   const [strokeLocked, setStrokeLocked] = useState(false)
-  const strokeActiveRef = useRef(false)
+  const strokePointerRef = useRef<number | null>(null)
 
   useEffect(() => {
     setStrokeLocked(false)
-    strokeActiveRef.current = false
+    strokePointerRef.current = null
   }, [game.phase, game.round, game.mode])
 
   const displayError = localError ?? roomApi.lastError?.message ?? null
@@ -71,7 +71,13 @@ function ClassicMatchInner() {
   function handleClear() {
     inference.clearCanvas()
     setStrokeLocked(false)
-    strokeActiveRef.current = false
+    strokePointerRef.current = null
+  }
+
+  function handleStrokeEnd(event: PointerEvent) {
+    if (strokePointerRef.current !== event.pointerId) return
+    strokePointerRef.current = null
+    setStrokeLocked(true)
   }
 
   async function handleJoin() {
@@ -521,23 +527,14 @@ function ClassicMatchInner() {
             <div className="cm-canvas-col">
               <div
                 className="cm-surface-wrap"
-                onPointerDownCapture={() => {
-                  if (game.mode === 'one_stroke' && !strokeLocked && !game.solved && !game.eliminated) {
-                    strokeActiveRef.current = true
-                  }
+                onPointerDownCapture={event => {
+                  // Same filter as Surface: only a primary press leaves ink.
+                  if (game.mode !== 'one_stroke' || !event.isPrimary || event.button !== 0) return
+                  if (!(event.target instanceof HTMLCanvasElement)) return
+                  if (!strokeLocked && !game.solved) strokePointerRef.current = event.pointerId
                 }}
-                onPointerUpCapture={() => {
-                  if (game.mode === 'one_stroke' && strokeActiveRef.current) {
-                    strokeActiveRef.current = false
-                    setStrokeLocked(true)
-                  }
-                }}
-                onPointerCancelCapture={() => {
-                  if (game.mode === 'one_stroke' && strokeActiveRef.current) {
-                    strokeActiveRef.current = false
-                    setStrokeLocked(true)
-                  }
-                }}
+                onPointerUpCapture={handleStrokeEnd}
+                onPointerCancelCapture={handleStrokeEnd}
               >
                 <Surface ref={drawingRef} />
                 {game.eliminated && (
