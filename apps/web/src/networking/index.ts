@@ -25,3 +25,12 @@ export {
   useWordSelection,
   type RoomProviderProps,
 } from './hooks.ts'
+export {
+  SyncedInferenceDriver,
+  useDrawingInference,
+  type DrawingGuess,
+  type SyncedInferenceDriverOptions,
+  type SyncedInferenceState,
+  type UseDrawingInferenceOptions,
+  type UseDrawingInferenceResult,
+} from './useDrawingInference.ts'
