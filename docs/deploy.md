@@ -18,6 +18,7 @@ Both `/` and `/play/` open the game. Verify that **Play!** starts solo practice 
 
 - Vercel ends every connection after a few minutes (5 on the Hobby plan). The page reconnects by
   itself and keeps the player's seat, word and score.
+- Web Analytics counts page views once it is enabled in the project's **Analytics** tab. Room codes are cut from the address first.
 - Previews and production keep their rooms apart, even on one database.
 - If an instance crashes, its missing players are marked offline within about a minute.
 - Protected previews ask visitors to sign in to Vercel, so friends can only join on a public deployment.
