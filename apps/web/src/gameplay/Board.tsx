@@ -1,4 +1,4 @@
-import { useCallback, useRef, type Ref } from 'react'
+import type { Ref } from 'react'
 import { Surface } from '../canvas/Surface'
 import type { Drawing, Choice } from '../../../../packages/shared/game.ts'
 import type { PublicPlayerState } from '../../../../packages/shared/state.ts'
@@ -43,7 +43,6 @@ export function Board({
   locked = false,
   showExit = true,
 }: BoardProps) {
-  const pen = useRef<Drawing>(null)
   const inputLocked = locked || status !== 'drawing'
   const roundStateLabel =
     status === 'waiting'
@@ -55,14 +54,6 @@ export function Board({
           : 'Drawing in progress'
   const allGuesses = currentGuess ? [...guesses, currentGuess] : guesses
   const visibleGuesses = removeConsecutiveGuessDuplicates(allGuesses)
-  const attachDrawing = useCallback(
-    (drawing: Drawing | null) => {
-      pen.current = drawing
-      if (typeof drawingRef === 'function') drawingRef(drawing)
-      else if (drawingRef) drawingRef.current = drawing
-    },
-    [drawingRef],
-  )
 
   return (
     <section
@@ -130,21 +121,18 @@ export function Board({
         )}
       </section>
       <Surface
-        ref={attachDrawing}
+        ref={drawingRef}
         disabled={inputLocked}
         roundId={roundId}
         onInkChange={onInkChange}
       />
-      <footer className="drawing-board-actions">
-        <button type="button" disabled={inputLocked} onClick={() => pen.current?.clear()}>
-          Clear
-        </button>
-        {showExit && (
+      {showExit && (
+        <footer className="drawing-board-actions">
           <button type="button" disabled={inputLocked} onClick={onExit}>
             Change word
           </button>
-        )}
-      </footer>
+        </footer>
+      )}
       {players.length > 0 && (
         <ul className="drawing-player-list" aria-label="Players">
           {players.map(player => (
