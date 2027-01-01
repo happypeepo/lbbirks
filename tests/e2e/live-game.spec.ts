@@ -44,7 +44,7 @@ test('friends play a full One Stroke match from an invite link, through a refres
   await expect(guest.getByLabel('Room code')).toHaveValue(code)
   await joinInvite(guest, 'Samantha the Magnificent')
 
-  await host.getByLabel('Mode').selectOption('one_stroke')
+  await host.getByRole('combobox', {name: 'Mode', exact: true}).selectOption('one_stroke')
   await host.getByLabel('Rounds').selectOption('1')
   await host.getByLabel('Seconds').selectOption('15')
   await expect(guest.getByTestId('lobby-mode')).toHaveText('One Stroke · 1 round · 15s')
@@ -86,17 +86,17 @@ test('friends play a full One Stroke match from an invite link, through a refres
 test('Battle Royale crowns the last player when the rival leaves, and a bad code is explained', async ({ browser }, info) => {
   const host = await openPlayer(browser, info)
   const code = await createRoom(host, 'Ari')
-  await host.getByLabel('Mode').selectOption('battle_royale')
+  await host.getByRole('combobox', {name: 'Mode', exact: true}).selectOption('battle_royale')
 
   const rival = await openPlayer(browser, info)
-  await rival.getByRole('button', { name: 'Join with a code' }).click()
+  await rival.getByRole('button', { name: 'Join room with a code' }).click()
   await rival.getByLabel('Player name').fill('Sam')
   await rival.getByLabel('Room code').fill('ZZZZZZ')
   await rival.getByRole('button', { name: 'Join room' }).click()
   await expect(rival.getByRole('alert')).toContainText('does not exist')
   await rival.getByRole('button', { name: 'Create a room instead' }).click()
   await expect(rival.getByRole('alert')).toHaveCount(0)
-  await rival.getByRole('button', { name: 'Join with a code' }).click()
+  await rival.getByRole('button', { name: 'Join room with a code' }).click()
   await rival.getByLabel('Room code').fill(code)
   await rival.getByRole('button', { name: 'Join room' }).click()
   await expect(rival.getByRole('alert')).toHaveCount(0)
@@ -117,13 +117,13 @@ test('home and drawing fit small phones in both orientations', async ({ browser 
   const host = await openPlayer(browser, info)
   for (const [width, height] of [[320, 568], [390, 844], [844, 390], [667, 375]]) {
     await host.setViewportSize({ width, height })
-    await expect(host.getByRole('button', { name: 'Join with a code' })).toBeInViewport({ ratio: 1 })
+    await expect(host.getByRole('button', { name: 'Join room with a code' })).toBeInViewport({ ratio: 1 })
     await shot(host, info, `7-home-${width}`)
   }
   const code = await createRoom(host, 'Ari')
   const guest = await openPlayer(browser, info, `/play/?room=${code}`)
   await joinInvite(guest, 'Sam')
-  await host.getByLabel('Mode').selectOption('time_attack')
+  await host.getByRole('combobox', {name: 'Mode', exact: true}).selectOption('time_attack')
   await host.getByRole('button', { name: 'Start game' }).click({ timeout: 20_000 })
   await expect(host.getByTestId('target')).toBeVisible({ timeout: 10_000 })
   for (const [width, height] of [[320, 568], [393, 727], [390, 844], [844, 390], [667, 375]]) {

@@ -1,3 +1,4 @@
+import type { Look } from './avatar.ts'
 import { tickMs, type Choice, type Offers } from './game.ts'
 
 export const GAME_PHASES = [
@@ -66,6 +67,7 @@ export function totalTicksForDuration(roundDurationSec: number): number {
 }
 
 export type PublicPlayerState = {
+  look?: Look
   id: string
   name: string
   score: number

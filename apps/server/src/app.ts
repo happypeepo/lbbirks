@@ -158,7 +158,7 @@ export function createApp(options: AppOptions = {}) {
         reply(ack, { ok: false, code: 'INVALID_PAYLOAD', message: parsed.message })
         return
       }
-      enter(ack, null, (engine, id) => engine.createRoom(id, parsed.value.name, parsed.value.settings))
+      enter(ack, null, (engine, id) => engine.createRoom(id, parsed.value.name, parsed.value.settings, parsed.value.look))
     })
 
     socket.on('room:join', (raw, ack) => {
@@ -168,7 +168,7 @@ export function createApp(options: AppOptions = {}) {
         return
       }
       const { code, name } = parsed.value
-      enter(ack, code, (engine, id) => engine.joinRoom(id, code, name))
+      enter(ack, code, (engine, id) => engine.joinRoom(id, code, name, parsed.value.look))
     })
 
     socket.on('room:reconnect', (raw, ack) => {

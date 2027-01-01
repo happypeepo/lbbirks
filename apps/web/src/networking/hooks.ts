@@ -1,3 +1,4 @@
+import type { Look } from '../../../../packages/shared/avatar.ts'
 import {
   createContext,
   createElement,
@@ -80,10 +81,10 @@ export function useRoom() {
   const isHost = Boolean(room && snap.playerId && room.hostId === snap.playerId)
 
   const createRoom = useCallback(
-    (name: string, settings?: Partial<MatchSettings>) => store.createRoom(name, settings),
+    (name: string, settings?: Partial<MatchSettings>, look?: Look) => store.createRoom(name, settings, look),
     [store]
   )
-  const joinRoom = useCallback((code: string, name: string) => store.joinRoom(code, name), [store])
+  const joinRoom = useCallback((code: string, name: string, look?: Look) => store.joinRoom(code, name, look), [store])
   const reconnect = useCallback((session?: StoredSession) => store.reconnect(session), [store])
   const leaveRoom = useCallback(() => store.leaveRoom(), [store])
   const updateSettings = useCallback(

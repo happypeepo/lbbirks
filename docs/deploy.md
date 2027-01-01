@@ -11,7 +11,7 @@ Rooms live in Redis, because Vercel puts players of the same room on different s
    Put the database in the same region as the function (Settings → Functions).
 3. Redeploy, then open `/play/` on two devices and play a round.
 
-`/` still shows the word-picker fixture. The game is at `/play/`.
+Both `/` and `/play/` open the game. Verify that **Play!** starts solo practice without a room. The offline word-picker fixture is at `/preview/picker`.
 
 ## Good to know
 

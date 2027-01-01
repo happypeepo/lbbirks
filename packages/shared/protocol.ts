@@ -1,3 +1,4 @@
+import { isLook, type Look } from './avatar.ts'
 import { categories, type Choice } from './game.ts'
 import {
   GAME_MODES,
@@ -40,11 +41,13 @@ export type AckOk<T extends object = object> = { ok: true } & T
 export type AckResult<T extends object = object> = AckOk<T> | AckErr
 
 export type RoomCreatePayload = {
+  look?: Look
   name: string
   settings?: Partial<MatchSettings>
 }
 
 export type RoomJoinPayload = {
+  look?: Look
   code: string
   name: string
 }
@@ -246,26 +249,30 @@ export function validatePartialSettings(value: unknown): ValidationResult<Partia
 }
 
 export function validateRoomCreate(payload: unknown): ValidationResult<RoomCreatePayload> {
-  if (!isPlainRecord(payload, 3) || !hasOnlyKeys(payload, ['name', 'settings'])) {
+  if (!isPlainRecord(payload, 3) || !hasOnlyKeys(payload, ['name', 'settings', 'look'])) {
     return { ok: false, message: 'Invalid room:create payload' }
   }
+  if (payload.look !== undefined && !isLook(payload.look)) return { ok: false, message: 'Invalid avatar' }
+  const avatar = payload.look ? { look: payload.look } : {}
   const name = parseName(payload.name)
   if (!name.ok) return name
-  if (payload.settings === undefined) return { ok: true, value: { name: name.value } }
+  if (payload.settings === undefined) return { ok: true, value: { name: name.value, ...avatar } }
   const settings = validatePartialSettings(payload.settings)
   if (!settings.ok) return settings
-  return { ok: true, value: { name: name.value, settings: settings.value } }
+  return { ok: true, value: { name: name.value, ...avatar, settings: settings.value } }
 }
 
 export function validateRoomJoin(payload: unknown): ValidationResult<RoomJoinPayload> {
-  if (!isPlainRecord(payload, 3) || !hasOnlyKeys(payload, ['code', 'name'])) {
+  if (!isPlainRecord(payload, 3) || !hasOnlyKeys(payload, ['code', 'name', 'look'])) {
     return { ok: false, message: 'Invalid room:join payload' }
   }
   const code = parseRoomCode(payload.code)
   if (!code.ok) return code
+  if (payload.look !== undefined && !isLook(payload.look)) return { ok: false, message: 'Invalid avatar' }
+  const avatar = payload.look ? { look: payload.look } : {}
   const name = parseName(payload.name)
   if (!name.ok) return name
-  return { ok: true, value: { code: code.value, name: name.value } }
+  return { ok: true, value: { code: code.value, name: name.value, ...avatar } }
 }
 
 export function validateRoomReconnect(payload: unknown): ValidationResult<RoomReconnectPayload> {

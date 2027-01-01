@@ -1,7 +1,7 @@
 import {test, expect} from '@playwright/test'
 
 test('pick, draw, rotate, clear and return', async ({page}, info) => {
-  await page.goto('/')
+  await page.goto('/preview/picker')
   await expect(page.getByRole('button')).toHaveCount(3)
   await page.getByRole('button',{name:'belt'}).click()
   await expect(page.getByRole('heading')).toHaveText('Draw belt')

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
-import { categories, tickMs, type Drawing, type Guess } from '../../../../packages/shared/game.ts'
+import { categories, roundTicks, tickMs, type Drawing, type Guess } from '../../../../packages/shared/game.ts'
 import { qualifiesForRound, thresholdForTick } from '../../../../packages/shared/scoring.ts'
 import {
   DoodleNetRuntime,
@@ -328,6 +328,8 @@ export class SyncedInferenceDriver {
 
 export type UseDrawingInferenceOptions = {
   drawingRef: RefObject<Drawing | null>
+  /** Monotonic origin for solo play. Never submit practice guesses to a room. */
+  practiceStartedAt?: number
   enabled?: boolean
   backend?: InferenceBackend
   mode?: PreprocessMode
@@ -355,6 +357,7 @@ export type UseDrawingInferenceResult = {
 export function useDrawingInference({
   drawingRef,
   enabled = true,
+  practiceStartedAt,
   backend,
   mode = 'bbox',
 }: UseDrawingInferenceOptions): UseDrawingInferenceResult {
@@ -503,7 +506,8 @@ export function useDrawingInference({
     lastEliminatedRef.current = eliminated
   }, [eliminated, eliminatedRound, round])
 
-  // Run synchronized server-tick inference strictly during DRAWING while active & unsolved.
+  // Practice reuses the same model, confidence thresholds and stale-result guards.
+  const soloStart = !room && enabled && isModelReady ? practiceStartedAt : undefined
   const activeDrawing =
     enabled &&
     isModelReady &&
@@ -513,17 +517,19 @@ export function useDrawingInference({
     (gameMode === 'time_attack' || !solved)
 
   useEffect(() => {
-    if (!activeDrawing || !room) return
+    if ((!activeDrawing || !room) && soloStart === undefined) return
 
-    const activeCode = room.code
-    const activeRound = room.round
-    const activeTotalTicks = room.totalTicks
+    const activeCode = room?.code
+    const activeRound = room?.round
+    const activeTotalTicks = room?.totalTicks ?? roundTicks
     let cancelled = false
 
     const driver = new SyncedInferenceDriver({
       mode,
       getSnapshot: () => drawingRef.current?.snapshot() ?? null,
-      getLogicalTick: () => store.getLogicalTick(),
+      getLogicalTick: () => soloStart === undefined
+        ? store.getLogicalTick()
+        : Math.floor((performance.now() - soloStart) / tickMs),
       getTotalTicks: () => activeTotalTicks,
       classify: async pixels => {
         const runtime = runtimeRef.current
@@ -531,7 +537,7 @@ export function useDrawingInference({
         return runtime.classify(pixels)
       },
       onQualifyingGuess: guess => {
-        if (cancelled) return
+        if (cancelled || soloStart !== undefined || activeRound === undefined) return
         const latestRoom = store.getSnapshot().room
         if (!latestRoom || latestRoom.phase !== 'DRAWING' || latestRoom.round !== activeRound) return
         const me = latestRoom.players.find(p => p.id === store.getSnapshot().playerId)
@@ -603,7 +609,7 @@ export function useDrawingInference({
       driver.dispose()
       if (driverRef.current === driver) driverRef.current = null
     }
-  }, [activeDrawing, room?.code, room?.round, room?.totalTicks, mode, drawingRef, store])
+  }, [activeDrawing, soloStart, room?.code, room?.round, room?.totalTicks, mode, drawingRef, store])
 
   const retry = useCallback(async () => {
     const preferred: readonly InferenceBackend[] | undefined = backend ? [backend] : undefined

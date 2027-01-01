@@ -3,7 +3,6 @@ ul,ol{margin:0;padding:0;list-style:none}
 button:disabled{opacity:.55;cursor:not-allowed}
 small{font-size:15px;font-weight:500}
 .stack{display:grid;gap:14px}
-.setup .critter{width:min(130px,30vw)}
 .toast{width:min(414px,94vw);padding:10px 14px;border:3px solid var(--ink);border-radius:13px;background:#ffe9a6;text-align:center;overflow-wrap:anywhere}
 .toast.bad{background:#ffd3cf}
 .toast .link{display:inline-flex}
@@ -41,7 +40,6 @@ small{font-size:15px;font-weight:500}
 @media(orientation:portrait){
  .live.game{align-items:center;padding:64px 0 24px}
  .live.home,.live.room{align-items:start;padding-top:0}
- .live.home main{gap:clamp(40px,12svh,140px)}
  .live.room main{gap:18px}
  .arena{grid-template-columns:minmax(0,1fr)}
  .arena h1{font-size:25px}
@@ -58,9 +56,82 @@ small{font-size:15px;font-weight:500}
  .board{grid-column:1;grid-row:1/3;width:min(100svh - 62px,100vw - 370px)}
  .side{grid-row:2}
  .arena .aichat-root{height:auto;max-height:calc(100svh - 215px)}
- .live .setup{grid-template-columns:130px 1fr;align-items:center;gap:14px}
- .live .setup .critter{width:120px}
  .stack{gap:9px}
- .setup .play{margin:0}
  .people{max-height:34svh}
+}
+
+/* Keep the paper and tools stationary as the clock and chat update. */
+.live:not(.home) main{gap:clamp(14px,2.5svh,25px)}
+.live:not(.home) .lettering{font-size:min(10vw,8svh,74px)}
+.live:not(.home) .slogan{display:none}
+.live.draw.focus-mode .arena{zoom:1;max-width:96vw}
+.live:not(.home) .sky{position:fixed}
+.live .people li{border:2px solid #e7dac0}
+.live .people .you{border-color:transparent}
+.live .people small{font-weight:500}
+.live .people .name{font-weight:600}
+.live .people li:first-child b{color:#935208}
+.live .people b{font:normal 19px Titan,sans-serif}
+.live .clock{font:normal 20px Titan,sans-serif;box-shadow:0 2px var(--ink)}
+.live .big{color:#ffcf48;-webkit-text-stroke:4px var(--ink);paint-order:stroke fill;text-shadow:0 5px var(--ink)}
+.live .resultArt{cursor:auto}
+.live .aichat-header{background:#abebff;border-bottom:2px solid var(--ink)}
+.live .aichat-avatar,.live .aichat-bubble--guess .aichat-conf{background:var(--ink)}
+.live .aichat-status,.live .aichat-bubble--guess{color:var(--ink);background:#d5f4ff}
+.live .aichat-bubble--guess{border-color:#67b5de}
+.live .aichat-empty{color:#414963}
+.live .lock{background:#18213b33;color:var(--ink)}
+.live .lock span{padding:9px 14px;border:3px solid;border-radius:12px;background:var(--paper);box-shadow:0 3px var(--ink)}
+.live .stack{gap:10px}
+.live .stack .link{margin-top:0}
+.live .row>.key{min-width:0}
+.live .side .key{padding-inline:5px}
+.live .side .key.green{flex-grow:1.6}
+@media(orientation:portrait){
+ .live.room .brand,.live.result .brand,.live.choose .brand{margin-top:6px}
+ .live:not(.home) .sky{background-position:top center}
+ .live .toast{font-size:16px}
+ .live.home main:has(.toast),.live.home main:has(.stack){gap:16px}
+ .live.draw .panel{padding-top:13px;gap:12px}
+ .live.draw .board{width:min(100%,max(185px,82svh - 310px))}
+}
+@media(max-width:355px) and (orientation:portrait){
+ .live.home main{gap:clamp(28px,10svh,85px)}
+ .live .picker .critter{width:34vw}
+ .live .picker .dice{right:-8px}
+ .live .panel h1{font-size:22px}
+ .live .people li{gap:6px}
+ .live .people .critter{width:34px}
+ .live .people b{min-width:26px;font-size:16px}
+}
+@media(orientation:landscape) and (max-width:1300px){
+ .live.draw nav,.live:not(.home) nav{flex-direction:column;align-items:flex-end;right:8px;top:8px;gap:7px}
+ .live:not(.home) .info{position:absolute;left:-15px}
+ .live:not(.home) nav .round{width:44px;height:44px}
+ .live.draw .arena{width:min(880px,100vw - 120px)}
+}
+@media(orientation:landscape) and (max-height:550px){
+ .live nav{flex-direction:column;align-items:flex-end}
+ .live nav .info,.live:not(.home) nav .info{position:absolute;left:0}
+ .live .panel.setup{width:min(620px,80vw);grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:center;zoom:1}
+ .live .setup .picker{grid-column:1;grid-row:1/4;align-self:stretch;gap:0}
+ .live .setup .critter{width:min(15vw,140px)}
+ .live .setup .stack{grid-row:2/4}
+ .live .setup .field{height:46px;font-size:18px}
+ .live .setup .play{margin:0}
+ .live .setup .row{gap:7px}
+ .live .setup .row .key{font-size:16px}
+ .live .setup .row svg{display:none}
+ .live .setup .dice{right:-4px;bottom:-6px}
+ .live .arena{width:min(780px,100vw - 120px)}
+ .live .side .key{font-size:16px}
+ .live .arena .aichat-header{display:none}
+ .live .clock{font-size:17px}
+}
+@media(orientation:landscape) and (max-width:720px){
+ .live .panel.setup{grid-template-columns:minmax(0,1fr) minmax(0,1.15fr)}
+ .live .setup .dice{right:-11px}
+ .live .setup .picker{align-items:start}
+ .live .setup .critter{align-self:center}
+ .live .setup .row .key{font-size:15px;padding-inline:3px}
 }

@@ -1,3 +1,4 @@
+import type { Look } from '../../../packages/shared/avatar.ts'
 import { randomBytes } from 'node:crypto'
 import { categories, offers, tickMs, type Choice, type Offers } from '../../../packages/shared/game.ts'
 import { classicPoints, qualifiesForRound, sortLeaderboard } from '../../../packages/shared/scoring.ts'
@@ -62,6 +63,7 @@ type InternalPlayer = {
   socketId: string | null
   reconnectToken: string
   name: string
+  look?: Look
   score: number
   connected: boolean
   left: boolean
@@ -225,7 +227,8 @@ export class MultiplayerEngine {
   createRoom(
     socketId: string,
     name: string,
-    partialSettings?: Partial<MatchSettings>
+    partialSettings?: Partial<MatchSettings>,
+    look?: Look
   ): AckResult<RoomSessionAck> {
     if (this.socketBindings.has(socketId)) {
       this.leaveRoom(socketId)
@@ -233,7 +236,7 @@ export class MultiplayerEngine {
 
     const code = this.generateUniqueRoomCode()
     const settings = mergeSettings(DEFAULT_MATCH_SETTINGS, partialSettings)
-    const player = this.createPlayer(socketId, name)
+    const player = this.createPlayer(socketId, name, look)
 
     const room: InternalRoom = {
       code,
@@ -268,7 +271,7 @@ export class MultiplayerEngine {
     }
   }
 
-  joinRoom(socketId: string, code: string, name: string): AckResult<RoomSessionAck> {
+  joinRoom(socketId: string, code: string, name: string, look?: Look): AckResult<RoomSessionAck> {
     const room = this.rooms.get(code)
     if (!room) return err('ROOM_NOT_FOUND', `Room ${code} does not exist`)
     if (room.phase !== 'LOBBY') {
@@ -284,7 +287,7 @@ export class MultiplayerEngine {
     }
 
     this.clearEmptyTimer(room)
-    const player = this.createPlayer(socketId, name)
+    const player = this.createPlayer(socketId, name, look)
     this.addPlayer(room, player)
     this.socketBindings.set(socketId, { roomCode: code, playerId: player.id })
 
@@ -1112,12 +1115,13 @@ export class MultiplayerEngine {
     for (const p of kept) room.playersById.set(p.id, p)
   }
 
-  private createPlayer(socketId: string, name: string): InternalPlayer {
+  private createPlayer(socketId: string, name: string, look?: Look): InternalPlayer {
     return {
       id: `p${this.nextPlayerSeq++}`,
       socketId,
       reconnectToken: this.tokenFactory(),
       name,
+      ...(look && { look }),
       score: 0,
       connected: true,
       left: false,
@@ -1185,6 +1189,7 @@ export class MultiplayerEngine {
     const players: PublicPlayerState[] = room.players.map(p => ({
       id: p.id,
       name: p.name,
+      ...(p.look && { look: p.look }),
       score: p.score,
       connected: p.connected,
       ready: p.ready,

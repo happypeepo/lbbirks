@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
-import type { Drawing } from '../../../../packages/shared/game.ts'
+import { useEffect, useRef, useState } from 'react'
+import { roundTicks, tickMs, type Choice, type Drawing } from '../../../../packages/shared/game.ts'
 import {
   GAME_MODES,
   GAME_MODE_LABELS,
@@ -20,6 +20,8 @@ import {
   useWordSelection,
 } from '../networking/index.ts'
 import { Critter, Icon, Logo, palette, type Look } from '../split/Art.tsx'
+import { AvatarPicker, clickSound, Countdown } from '../split/Controls.tsx'
+import { deal, saveSketch, type Practice } from './practice.ts'
 import { useOneStroke } from './useOneStroke.ts'
 
 const MODE_HINTS: Record<GameMode, string> = {
@@ -38,7 +40,7 @@ const SCREENS = {
   GAME_RESULTS: 'result',
 } as const
 
-/** The name is the only player detail every browser has, so it picks the avatar. */
+/** Fallback for existing rooms and clients without an avatar picker. */
 function lookFor(name: string): Look {
   let hash = 0
   for (const char of name) hash = (hash * 31 + char.codePointAt(0)!) >>> 0
@@ -55,7 +57,20 @@ export function Game() {
   const timer = useRoundTimer()
   const words = useWordSelection()
   const board = useLeaderboard()
-  const ai = useDrawingInference({ drawingRef })
+  const [look, setLook] = useState<Look>([0, 0, 0])
+  const [audio, setAudio] = useState(true)
+  const [focus, setFocus] = useState(false)
+  const [practice, setPractice] = useState<Practice | null>(null)
+  const solo = !room.room && practice?.screen === 'draw' ? practice : null
+  const ai = useDrawingInference({ drawingRef, practiceStartedAt: solo?.startedAt })
+  const matched = !!solo && ai.chatLog.some(entry => entry.kind === 'guess' && entry.label === solo.target.label)
+  function startPractice(target: Choice) {
+    setPractice({ screen: 'draw', target, startedAt: performance.now() })
+  }
+  function finishPractice() {
+    const bitmap = drawingRef.current?.snapshot()
+    if (solo && bitmap) setPractice({ screen: 'result', target: solo.target, image: saveSketch(bitmap), matched })
+  }
 
   const invited = new URLSearchParams(location.search).get('room')?.trim().toUpperCase() ?? ''
   const [name, setName] = useState('')
@@ -80,8 +95,17 @@ export function Game() {
 
   // A stale invite in the address would win over this seat after a refresh.
   useEffect(() => {
-    if (room.code) history.replaceState(null, '', '/play/')
+    if (room.code) {
+      setPractice(null)
+      history.replaceState(null, '', '/play/')
+    }
   }, [room.code])
+
+  useEffect(() => {
+    if (!room.myPlayer) return
+    setName(room.myPlayer.name)
+    if (room.myPlayer.look) setLook(room.myPlayer.look)
+  }, [room.playerId])
 
   useEffect(() => setError(''), [game.phase])
 
@@ -100,13 +124,20 @@ export function Game() {
     return res.ok
   }
 
-  function enter(event: FormEvent) {
-    event.preventDefault()
+  function resetSetup() {
+    setError('')
+    room.clearError()
+    setJoining(false)
+    setCode('')
+    if (invited) history.replaceState(null, '', location.pathname)
+  }
+
+  function enter() {
     const player = name.trim()
     if (!player) return setError('Enter your name first')
-    if (!joining) return void run(() => room.createRoom(player))
+    if (!joining) return void run(() => room.createRoom(player, undefined, look))
     if (!code) return setError('Enter a room code')
-    void run(() => room.joinRoom(code, player))
+    void run(() => room.joinRoom(code, player, look))
   }
 
   async function copyInvite() {
@@ -139,17 +170,29 @@ export function Game() {
         : ''
   const problem = error || room.lastError?.message
   const inRoom = room.room !== null
-  const screen = game.phase ? SCREENS[game.phase] : 'home'
+  const screen = game.phase ? SCREENS[game.phase] : practice?.screen ?? 'home'
+  const avatarFor = (id: string, player: string) => room.players.find(p => p.id === id)?.look ?? lookFor(player)
   const clock = <span className="clock" role="timer">{timer.phaseRemainingSec}s</span>
   const roundLabel = game.mode === 'time_attack' ? 'Time Attack' : `Round ${game.round} of ${game.totalRounds}`
 
   return (
-    <div className={`game live ${screen}`}>
+    <div className={`game live ${screen}${focus ? ' focus-mode' : ''}`} onClickCapture={event => {
+      if (audio && (event.target as Element).closest('button')) clickSound()
+    }}>
       <div className="sky" aria-hidden="true" />
       <nav>
         <button className="round info" aria-label="How to play" onClick={() => help.current?.showModal()}>
           <Icon name="help" />
         </button>
+        <button className="round" aria-label={audio ? 'Mute sounds' : 'Enable sounds'}
+          aria-pressed={audio} onClick={() => setAudio(!audio)}>
+          <Icon name={audio ? 'speaker' : 'mute'} />
+        </button>
+        <button className="round" aria-label={focus ? 'Exit focus mode' : 'Focus mode'}
+          aria-pressed={focus} onClick={() => setFocus(!focus)}>
+          <Icon name={focus ? 'close' : 'expand'} />
+        </button>
+        {solo && <button className="round" aria-label="Exit practice" onClick={() => setPractice(null)}><Icon name="close" /></button>}
         {inRoom && (
           <button className="round" aria-label="Leave room" disabled={busy} onClick={leave}>
             <Icon name="close" />
@@ -157,7 +200,7 @@ export function Game() {
         )}
       </nav>
       <main>
-        {(screen === 'home' || screen === 'room') && <Logo />}
+        {screen !== 'draw' && <Logo />}
         {inRoom && room.connection !== 'connected' && (
           <p className="toast" role="status">Connection lost. Reconnecting…</p>
         )}
@@ -168,52 +211,71 @@ export function Game() {
           </p>
         )}
 
-        {!inRoom && (
-          <form className="panel setup" aria-label={joining ? 'Join a room' : 'Create a room'} onSubmit={enter}>
-            <div className="picker"><Critter look={lookFor(name.trim())} /></div>
-            <div className="stack">
-              <label className="field">
-                <Icon name="pencil" />
-                <input
-                  aria-label="Player name"
-                  autoComplete="nickname"
-                  maxLength={22}
-                  placeholder="Enter your name"
-                  value={name}
-                  onChange={e => setName(e.target.value)}
-                />
-              </label>
-              {joining && (
+        {screen === 'home' && (
+          <form className="panel setup" aria-label={joining ? 'Join a room' : 'Customize your player'}
+            onSubmit={event => {
+              event.preventDefault()
+              if (joining) return enter()
+              resetSetup()
+              setPractice(deal())
+            }}>
+            <label className="field">
+              <Icon name="pencil" />
+              <input aria-label="Player name" autoComplete="nickname" maxLength={22} placeholder="Enter your name"
+                value={name} onChange={e => setName(e.target.value)} />
+            </label>
+            <AvatarPicker look={look} setLook={setLook} />
+            {joining ? (
+              <div className="stack">
                 <label className="field">
                   <Icon name="join" />
-                  <input
-                    aria-label="Room code"
-                    autoCapitalize="characters"
-                    autoComplete="off"
-                    maxLength={6}
-                    placeholder="Room code"
-                    value={code}
-                    onChange={e => setCode(e.target.value.trim().toUpperCase())}
-                  />
+                  <input aria-label="Room code" autoCapitalize="characters" autoComplete="off" maxLength={6}
+                    placeholder="Room code" value={code} onChange={e => setCode(e.target.value.trim().toUpperCase())} />
                 </label>
-              )}
-              <button className="key green play" disabled={busy}>
-                <Icon name="play" />{joining ? 'Join room' : 'Create room'}
-              </button>
-              <button
-                type="button"
-                className="key blue"
-                onClick={() => {
-                  setError('')
-                  room.clearError()
-                  setJoining(!joining)
-                }}
-              >
-                <Icon name={joining ? 'people' : 'join'} />
-                {joining ? 'Create a room instead' : 'Join with a code'}
-              </button>
-            </div>
+                <button className="key green" disabled={busy}><Icon name="join" />Join room</button>
+                <button type="button" className="link" disabled={busy} onClick={resetSetup}>Create a room instead</button>
+              </div>
+            ) : (
+              <>
+                <button className="key green play" disabled={busy}><Icon name="play" />Play!</button>
+                <div className="row">
+                  <button type="button" className="key blue" disabled={busy} onClick={() => enter()}>
+                    <Icon name="people" />Create room
+                  </button>
+                  <button type="button" className="key gold" disabled={busy} aria-label="Join room with a code"
+                    onClick={() => { resetSetup(); setJoining(true) }}>
+                    <Icon name="join" />Join room
+                  </button>
+                </div>
+              </>
+            )}
           </form>
+        )}
+
+        {!inRoom && practice?.screen === 'choose' && (
+          <section className="panel" aria-label="Word selection">
+            <div className="row">
+              <h1>Pick a word</h1>
+              <Countdown seconds={10} onEnd={() => startPractice(practice.choices[Math.floor(Math.random() * 3)])} />
+            </div>
+            {practice.choices.map((choice, i) => (
+              <button className={`key ${['gold', 'blue', 'green'][i]}`} data-testid="word-offer" key={choice.id}
+                onClick={() => startPractice(choice)}>{choice.label}</button>
+            ))}
+            <button className="link" onClick={() => setPractice(null)}>Back</button>
+          </section>
+        )}
+        {!inRoom && practice?.screen === 'result' && (
+          <section className="panel" aria-label="Practice result">
+            <h1>{name.trim() || 'Doodlebug'} drew {practice.target.label}!</h1>
+            <img className="resultArt" src={practice.image} alt="Your sketch" />
+            <p>{practice.matched ? 'The AI got it!' : 'You stumped the AI!'}</p>
+            <a download={`lbbirks-${practice.target.label}.png`} href={practice.image}>Save drawing</a>
+            <div className="row">
+              <button className="key" onClick={() => setPractice(null)}>Home</button>
+              <button className="key green" onClick={() => setPractice(deal())}>Play again</button>
+            </div>
+          </section>
         )}
 
         {game.phase === 'LOBBY' && settings && (
@@ -225,7 +287,7 @@ export function Game() {
             <ul className="people" aria-label={`Players, ${room.players.length} of ${MAX_PLAYERS}`}>
               {room.players.map(p => (
                 <li className={p.id === room.playerId ? 'you' : ''} key={p.id}>
-                  <Critter look={lookFor(p.name)} />
+                  <Critter look={p.look ?? lookFor(p.name)} />
                   <span className="name">{p.name}{p.id === room.playerId && ' (you)'}</span>
                   <small>{!p.connected ? 'Offline' : !p.modelReady ? 'Loading AI…' : p.id === room.hostId ? 'Host' : 'Ready'}</small>
                 </li>
@@ -306,20 +368,21 @@ export function Game() {
           </section>
         )}
 
-        {game.phase === 'DRAWING' && (
+        {(solo || game.phase === 'DRAWING') && (
           <section className="panel arena" aria-label="Drawing round">
             <div className="row">
-              <h1 data-testid="target">{game.eliminated ? 'You’re out' : `Draw ${game.selectedWord?.label ?? ''}`}</h1>{clock}
+              <h1 data-testid="target">{game.eliminated ? 'You’re out' : `Draw ${solo?.target.label ?? game.selectedWord?.label ?? ''}`}</h1>
+              {solo ? <Countdown seconds={roundTicks * tickMs / 1000} onEnd={finishPractice} /> : clock}
             </div>
             <div className="board" {...stroke.handlers}>
               <Surface ref={drawingRef} />
               {(!canDraw || stroke.locked) && (
                 <div className="lock" data-testid="board-lock" role="status">
-                  {game.eliminated
+                  <span>{game.eliminated
                     ? 'Watch the others finish'
                     : stroke.locked
                       ? 'Stroke used. Clear to try again.'
-                      : `The AI got it! +${points(game.roundPoints)}`}
+                      : `The AI got it! +${points(game.roundPoints)}`}</span>
                 </div>
               )}
             </div>
@@ -335,6 +398,7 @@ export function Game() {
                 >
                   Clear
                 </button>
+                {solo && <button className="key green" onClick={finishPractice}>Finish sketch</button>}
                 {game.mode === 'time_attack' && (
                   <button
                     className="key gold"
@@ -346,7 +410,7 @@ export function Game() {
                 )}
               </div>
               <p className="tally">
-                {game.mode === 'time_attack'
+                {solo ? (matched ? 'The AI got it!' : ai.status === 'ready' ? 'Solo practice' : 'Loading AI…') : game.mode === 'time_attack'
                   ? `${game.solvedCount} solved · ${points(game.myPlayer?.score ?? 0)}`
                   : `${roundLabel} · ${room.players.filter(p => p.solved).length} of ${game.aliveCount} done`}
               </p>
@@ -362,7 +426,7 @@ export function Game() {
             <ul className="people">
               {[...board.roundSummary.players].sort((a, b) => b.roundPoints - a.roundPoints).map(p => (
                 <li className={p.playerId === room.playerId ? 'you' : ''} key={p.playerId}>
-                  <Critter look={lookFor(p.name)} />
+                  <Critter look={avatarFor(p.playerId, p.name)} />
                   <span className="name">{p.name}<small>{p.target?.label ?? 'No word'}{p.eliminated && ' · Out'}</small></span>
                   <strong>{p.solved ? `+${p.roundPoints}` : 'Missed'}</strong>
                 </li>
@@ -378,7 +442,7 @@ export function Game() {
               {board.leaderboard.map(p => (
                 <li className={p.id === room.playerId ? 'you' : ''} key={p.id}>
                   <b>#{p.rank}</b>
-                  <Critter look={lookFor(p.name)} />
+                  <Critter look={avatarFor(p.id, p.name)} />
                   <span className="name">{p.name}{p.id === room.playerId && ' (you)'}
                     {game.mode === 'battle_royale' && <small>{p.eliminated ? `Out in round ${p.eliminatedRound}` : 'Survived'}</small>}
                   </span>
@@ -396,7 +460,7 @@ export function Game() {
       </main>
       <dialog ref={help} className="panel" aria-label="How to play">
         <h1>How to play</h1>
-        <p>Everyone gets a secret word. Draw it before time runs out.</p>
+        <p>Hit Play! to practice solo, or create a room to race friends. Pick a secret word and draw it before time runs out.</p>
         <p>The AI on your own device guesses as you draw. Once it names your word, you score. It gets less picky halfway through.</p>
         <p>Your drawing never leaves your device.</p>
         <button className="key green" onClick={() => help.current?.close()}>Got it!</button>
