@@ -19,6 +19,7 @@ export const GAME_MODES = [
   'time_attack',
   'one_stroke',
   'battle_royale',
+  'skribbl',
 ] as const
 
 export type GameMode = (typeof GAME_MODES)[number]
@@ -28,7 +29,11 @@ export const GAME_MODE_LABELS: Record<GameMode, string> = {
   time_attack: 'Time Attack',
   one_stroke: 'One Stroke',
   battle_royale: 'Battle Royale',
+  skribbl: 'Skribbl',
 }
+
+/** Modes that require local DoodleNet AI inference in each player's browser. */
+export const modeRequiresAi = (mode: GameMode) => mode !== 'skribbl'
 
 export const MIN_PLAYERS = 2
 export const MAX_PLAYERS = 32
@@ -103,8 +108,29 @@ export type RoundPlayerSummary = {
 
 export type RoundSummary = {
   round: number
-  endedReason: 'all_solved' | 'timeout'
+  endedReason: 'all_solved' | 'timeout' | 'drawer_left'
   players: RoundPlayerSummary[]
+  /** Skribbl mode: 1-indexed turn within `round`. */
+  turn?: number
+  /** Skribbl mode: total turns scheduled in `round`. */
+  totalTurns?: number
+  /** Skribbl mode: player who drew this turn. */
+  drawerId?: string
+  /** Skribbl mode: secret word revealed when the turn ends. */
+  word?: Choice | null
+}
+
+/** Public turn state for Skribbl mode. Omitted in AI modes. */
+export type SkribblRoomState = {
+  drawerId: string | null
+  turn: number
+  totalTurns: number
+  /** 1-to-1 masked word during COUNTDOWN/DRAWING (preserving spaces/hyphens), full word in ROUND_RESULTS, or null. */
+  wordHint: string | null
+  /** Letter count per space-separated word segment, or null when no word is active. */
+  wordLengths: number[] | null
+  /** Next drawer during ROUND_RESULTS when another turn follows, otherwise null. */
+  nextDrawerId: string | null
 }
 
 export type LeaderboardEntry = {
@@ -132,6 +158,7 @@ export type PublicRoomState = {
   players: PublicPlayerState[]
   roundSummary: RoundSummary | null
   leaderboard: LeaderboardEntry[]
+  skribbl?: SkribblRoomState
 }
 
 export type PrivatePlayerState = {
@@ -139,6 +166,8 @@ export type PrivatePlayerState = {
   playerId: string
   reconnectToken: string
   round: number
+  /** Skribbl mode: 1-indexed turn within `round`. */
+  turn?: number
   offers?: Offers
   selectedWord?: Choice
 }

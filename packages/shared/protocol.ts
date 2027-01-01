@@ -1,6 +1,7 @@
 import { isLook, type Look } from './avatar.ts'
 import type { DrawingSubmitPayload, RoundDrawing } from './drawings.ts'
 import { categories, type Choice } from './game.ts'
+import { MAX_CHAT_LENGTH } from './skribbl.ts'
 import {
   GAME_MODES,
   MATCH_SETTINGS_BOUNDS,
@@ -103,6 +104,34 @@ export type DrawingSharePayload = {
   strokes: SharedStroke[]
 }
 
+export type ChatSendPayload = {
+  text: string
+}
+
+export type ChatSendOutcome = 'chat' | 'correct' | 'close' | 'blocked'
+
+export type ChatSendAck = {
+  outcome: ChatSendOutcome
+  points?: number
+}
+
+export type ChatMessageKind = 'chat' | 'correct' | 'close' | 'system'
+
+export type ChatMessageEvent = {
+  id: string
+  roomCode: string
+  round: number
+  turn: number
+  kind: ChatMessageKind
+  playerId: string | null
+  playerName: string | null
+  text: string
+  /** True when delivered only to this player (e.g. close-guess hint or spoiler warning). */
+  private?: boolean
+  points?: number
+  at: number
+}
+
 export type RoomSessionAck = {
   room: PublicRoomState
   playerId: string
@@ -182,6 +211,7 @@ export interface ServerToClientEvents {
   'room:closed': (event: RoomClosedEvent) => void
   'drawing:watched': (event: DrawingWatchedEvent) => void
   'drawing:live': (event: DrawingLiveEvent) => void
+  'chat:message': (event: ChatMessageEvent) => void
 }
 
 export interface ClientToServerEvents {
@@ -196,6 +226,7 @@ export interface ClientToServerEvents {
   'word:select': (payload: WordSelectPayload, ack?: (res: AckResult<WordSelectAck>) => void) => void
   'word:skip': (payload: WordSkipPayload, ack?: (res: AckResult<WordSkipAck>) => void) => void
   'guess:submit': (payload: GuessSubmitPayload, ack?: (res: AckResult<GuessSubmitAck>) => void) => void
+  'chat:send': (payload: ChatSendPayload, ack?: (res: AckResult<ChatSendAck>) => void) => void
   'drawing:submit': (payload: DrawingSubmitPayload, ack?: (res: AckResult) => void) => void
   'drawing:list': (ack?: (res: AckResult<DrawingListAck>) => void) => void
   'drawing:watch': (payload: DrawingWatchPayload, ack?: (res: AckResult) => void) => void
@@ -428,4 +459,18 @@ export function validateClockSync(payload: unknown): ValidationResult<ClockSyncP
     return { ok: false, message: 'clientSentAt must be a finite number' }
   }
   return { ok: true, value: { clientSentAt: payload.clientSentAt } }
+}
+
+export function validateChatSend(payload: unknown): ValidationResult<ChatSendPayload> {
+  if (!isPlainRecord(payload, 1) || !hasOnlyKeys(payload, ['text'])) {
+    return { ok: false, message: 'Invalid chat:send payload' }
+  }
+  if (typeof payload.text !== 'string') {
+    return { ok: false, message: 'Message must be a string' }
+  }
+  const trimmed = payload.text.trim()
+  if (trimmed.length < 1 || trimmed.length > MAX_CHAT_LENGTH || CONTROL_CHAR_RE.test(trimmed)) {
+    return { ok: false, message: `Message must be 1–${MAX_CHAT_LENGTH} visible characters` }
+  }
+  return { ok: true, value: { text: trimmed } }
 }
