@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createApp } from '../apps/server/src/app.ts'
 import { ClockSync } from '../apps/web/src/networking/clockSync.ts'
 import { RoomStore, type RoomStoreSnapshot, type StorageLike } from '../apps/web/src/networking/roomStore.ts'
+import { SyncedInferenceDriver, type DrawingGuess } from '../apps/web/src/networking/useDrawingInference.ts'
 import { classicPoints } from '../packages/shared/scoring.ts'
 
 class MemoryStorage implements StorageLike {
@@ -89,6 +90,20 @@ test('ClockSync filters RTT spikes, computes offset, logical tick, and remaining
 
   sync.reset()
   assert.equal(sync.getSnapshot().synced, false)
+
+  // Negative RTT (backward clock jump) must be rejected; 0ms RTT must be accepted
+  const negSnap = sync.recordSample(20_000, 25_000, 19_950)
+  assert.equal(negSnap.synced, false)
+  assert.equal(negSnap.sampleCount, 0)
+
+  const zeroSnap = sync.recordSample(20_000, 21_200, 20_000)
+  assert.equal(zeroSnap.synced, true)
+  assert.equal(zeroSnap.rttMs, 0)
+  assert.equal(zeroSnap.offsetMs, 1_200)
+
+  // Non-integer / invalid totalTicks returns 0
+  assert.equal(sync.logicalTick(20_000, 12.5), 0)
+  assert.equal(sync.logicalTick(20_000, Number.NaN), 0)
 })
 
 test('RoomStore integrates end-to-end with Fastify/Socket.IO server including reconnect and rematch', { timeout: 10_000 }, async t => {
@@ -215,4 +230,222 @@ test('RoomStore integrates end-to-end with Fastify/Socket.IO server including re
   const leaveRes = await reloadedGuest.leaveRoom()
   assert.equal(leaveRes.ok, true)
   assert.equal(reloadedGuest.getStoredSession(), null)
+})
+
+test('SyncedInferenceDriver syncs to server ticks, re-evaluates threshold drop on cached scores, discards stale clear, and resets rounds', async () => {
+  const width = 64
+  const height = 64
+  const blankPixels = new Uint8ClampedArray(width * height * 4)
+  const drawnPixels = new Uint8ClampedArray(width * height * 4)
+  for (let y = 16; y < 48; y++) {
+    for (let x = 16; x < 48; x++) {
+      const idx = (y * width + x) * 4
+      drawnPixels[idx + 3] = 255
+    }
+  }
+
+  let currentTick = 0
+  let totalTicks = 120
+  let activeRaster: { data: Uint8ClampedArray; width: number; height: number } | null = {
+    data: blankPixels,
+    width,
+    height,
+  }
+  let classifyCalls = 0
+  let pendingResolve: (() => void) | null = null
+  const nextScores = new Float32Array(345)
+  nextScores[6] = 0.45 // 'sun': below 70% before tick 60, qualifies at >= 35% at tick 60!
+
+  const emitted: DrawingGuess[] = []
+  const driver = new SyncedInferenceDriver({
+    getSnapshot: () => activeRaster,
+    getLogicalTick: () => currentTick,
+    getTotalTicks: () => totalTicks,
+    yieldToMain: async () => {},
+    classify: async () => {
+      classifyCalls++
+      if (pendingResolve) {
+        await new Promise<void>(resolve => {
+          const prev = pendingResolve!
+          pendingResolve = () => {
+            prev()
+            resolve()
+          }
+        })
+      }
+      return {
+        scores: new Float32Array(nextScores),
+        latencyMs: 2.1,
+        tensorCount: 16,
+        top5: [{ id: 6, label: 'sun', confidence: nextScores[6] }],
+      }
+    },
+    onQualifyingGuess: g => emitted.push(g),
+  })
+
+  // Tick 0 (before roundStartAt) does nothing
+  await driver.pollTick()
+  assert.equal(classifyCalls, 0)
+
+  // Blank canvas at tick 1 never runs model
+  currentTick = 1
+  await driver.pollTick()
+  assert.equal(classifyCalls, 0)
+  assert.equal(driver.getState().isBlank, true)
+
+  // Polling same tick again is a no-op
+  activeRaster = { data: drawnPixels, width, height }
+  await driver.pollTick()
+  assert.equal(classifyCalls, 0)
+
+  // Tick 2 runs model once; 0.45 < 0.70 so no qualifying guess yet
+  currentTick = 2
+  await driver.pollTick()
+  assert.equal(classifyCalls, 1)
+  assert.equal(emitted.length, 0)
+  assert.equal(driver.getState().threshold, 0.70)
+
+  // Tick 60 (halfway threshold drops to 35%): unchanged canvas skips model re-run AND immediately qualifies!
+  currentTick = 60
+  await driver.pollTick()
+  assert.equal(classifyCalls, 1)
+  assert.equal(emitted.length, 1)
+  assert.equal(emitted[0].id, 6)
+  assert.equal(emitted[0].tick, 60)
+  assert.equal(driver.getState().displayedGuess?.label, 'sun')
+
+  // Tick 61 with same unchanged fingerprint suppresses BOTH duplicate displayedGuess AND duplicate network submission
+  const prevDisplayed = driver.getState().displayedGuess
+  currentTick = 61
+  await driver.pollTick()
+  assert.equal(classifyCalls, 1)
+  assert.equal(driver.getState().displayedGuess, prevDisplayed)
+  assert.equal(emitted.length, 1)
+
+  // New ink (changed fingerprint) triggers a fresh classification and submission
+  const drawnPixels2 = new Uint8ClampedArray(drawnPixels)
+  for (let y = 4; y < 12; y++) {
+    for (let x = 4; x < 12; x++) {
+      drawnPixels2[(y * width + x) * 4 + 3] = 255
+    }
+  }
+  activeRaster = { data: drawnPixels2, width, height }
+  currentTick = 62
+  await driver.pollTick()
+  assert.equal(classifyCalls, 2)
+  assert.equal(emitted.length, 2)
+
+  // dispose() during yieldToMain aborts before classify() runs
+  let releaseYield!: () => void
+  let disposedClassifyCalls = 0
+  const driver3 = new SyncedInferenceDriver({
+    getSnapshot: () => ({ data: drawnPixels, width, height }),
+    getLogicalTick: () => 1,
+    getTotalTicks: () => 120,
+    yieldToMain: () => new Promise<void>(resolve => { releaseYield = resolve }),
+    classify: async () => {
+      disposedClassifyCalls++
+      return { scores: new Float32Array(345), latencyMs: 1, tensorCount: 16, top5: [] }
+    },
+    onQualifyingGuess: g => emitted.push(g),
+  })
+  const yieldPending = driver3.pollTick()
+  driver3.dispose()
+  releaseYield()
+  await yieldPending
+  assert.equal(disposedClassifyCalls, 0)
+
+  // Clear mid-flight discards stale result
+  driver.clearCanvasCache()
+  assert.equal(driver.getState().displayedGuess, null)
+  let releaseInFlight!: () => void
+  const blocker = new Promise<void>(resolve => {
+    releaseInFlight = resolve
+  })
+
+  const driver2 = new SyncedInferenceDriver({
+    getSnapshot: () => ({ data: drawnPixels, width, height }),
+    getLogicalTick: () => 62,
+    getTotalTicks: () => 120,
+    yieldToMain: async () => {},
+    classify: async () => {
+      await blocker
+      const s = new Float32Array(345)
+      s[6] = 0.9
+      return { scores: s, latencyMs: 1.5, tensorCount: 16, top5: [{ id: 6, label: 'sun', confidence: 0.9 }] }
+    },
+    onQualifyingGuess: g => emitted.push(g),
+  })
+  const countBefore = emitted.length
+  const inflight = driver2.pollTick()
+  driver2.clearCanvasCache()
+  releaseInFlight()
+  await inflight
+  assert.equal(emitted.length, countBefore)
+
+  // resetRound allows tick 1 again for next round with custom totalTicks
+  totalTicks = 30
+  driver.resetRound(totalTicks)
+  currentTick = 1
+  nextScores[6] = 0.85
+  await driver.pollTick()
+  assert.equal(classifyCalls, 3)
+  assert.equal(driver.getState().currentTick, 1)
+  assert.equal(emitted[emitted.length - 1].tick, 1)
+})
+
+test('RoomStore guards against stale reconnect races, caches storedSession, and aborts pending timers on dispose', { timeout: 6_000 }, async t => {
+  const server = createApp({ corsOrigin: 'https://example.com' })
+  const url = await server.listen({ port: 0, host: '127.0.0.1' })
+  const stores: RoomStore[] = []
+
+  t.after(async () => {
+    stores.forEach(s => s.dispose())
+    await server.close()
+  })
+
+  // Stale failed reconnect raced against createRoom must NOT wipe the newly created room
+  const storage = new MemoryStorage()
+  storage.setItem(
+    'lbbirks.session.v1',
+    JSON.stringify({ code: 'OLD999', playerId: 'p99', reconnectToken: 'stale' })
+  )
+  const store = new RoomStore({
+    url,
+    storage,
+    syncIntervalMs: 0,
+    syncBurstCount: 1,
+    socketOptions: { transports: ['websocket'] },
+  })
+  stores.push(store)
+
+  // storedSession reference is stable across consecutive getSnapshot() reads
+  const s1 = store.getSnapshot().storedSession
+  const s2 = store.getSnapshot().storedSession
+  assert.equal(s1, s2)
+  assert.equal(s1?.code, 'OLD999')
+
+  await store.connect()
+  const staleReconnectPromise = store.reconnect({ code: 'OLD999', playerId: 'p99', reconnectToken: 'stale' })
+  const createdPromise = store.createRoom('FreshHost')
+  const [staleRes, createdRes] = await Promise.all([staleReconnectPromise, createdPromise])
+  assert.equal(staleRes.ok, false)
+  assert.equal(createdRes.ok, true)
+  if (createdRes.ok) {
+    assert.equal(store.getSnapshot().room?.code, createdRes.room.code)
+    assert.equal(store.getSnapshot().storedSession?.code, createdRes.room.code)
+  }
+
+  // dispose() while connect() is pending must settle immediately without leaking 5s timeout
+  const badStore = new RoomStore({
+    url: 'http://127.0.0.1:1',
+    storage: null,
+    ackTimeoutMs: 60_000,
+    syncIntervalMs: 0,
+    socketOptions: { transports: ['websocket'], reconnection: false },
+  })
+  stores.push(badStore)
+  const pendingConnect = badStore.connect()
+  badStore.dispose()
+  await assert.rejects(pendingConnect, /disposed|ECONNREFUSED|xhr poll error|websocket error/i)
 })

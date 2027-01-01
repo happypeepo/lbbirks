@@ -52,12 +52,13 @@ export class ClockSync {
     if (
       !Number.isFinite(clientSentAt) ||
       !Number.isFinite(serverTime) ||
-      !Number.isFinite(clientReceivedAt)
+      !Number.isFinite(clientReceivedAt) ||
+      clientReceivedAt < clientSentAt
     ) {
       return this.snapshot
     }
 
-    const rttMs = Math.max(0, clientReceivedAt - clientSentAt)
+    const rttMs = clientReceivedAt - clientSentAt
     const offsetMs = serverTime - (clientSentAt + rttMs / 2)
     this.samples.push({ rttMs, offsetMs, receivedAt: clientReceivedAt })
     if (this.samples.length > this.maxSamples) {
@@ -101,7 +102,15 @@ export class ClockSync {
   }
 
   logicalTick(roundStartAt: number, totalTicks: number, stepMs = tickMs): number {
-    if (!Number.isFinite(roundStartAt) || totalTicks < 1 || stepMs <= 0) return 0
+    if (
+      !Number.isFinite(roundStartAt) ||
+      !Number.isInteger(totalTicks) ||
+      totalTicks < 1 ||
+      !Number.isFinite(stepMs) ||
+      stepMs <= 0
+    ) {
+      return 0
+    }
     const elapsed = this.serverNow() - roundStartAt
     if (elapsed < 0) return 0
     const tick = Math.floor(elapsed / stepMs) + 1

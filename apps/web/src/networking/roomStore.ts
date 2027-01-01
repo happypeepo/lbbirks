@@ -41,6 +41,7 @@ export type RoomStoreSnapshot = {
   privateState: PrivatePlayerState | null
   playerId: string | null
   reconnectToken: string | null
+  storedSession: StoredSession | null
   lastSolved: PlayerSolvedEvent | null
   lastError: { code: ErrorCode; message: string } | null
   clock: ClockSyncSnapshot
@@ -61,6 +62,12 @@ export type RoomStoreOptions = {
 }
 
 const DEFAULT_STORAGE_KEY = 'lbbirks.session.v1'
+
+function defaultServerUrl(): string | undefined {
+  const env = (import.meta as { env?: Record<string, string | undefined> }).env
+  const url = env?.VITE_SERVER_URL?.trim()
+  return url && url.length > 0 ? url : undefined
+}
 
 function defaultSessionStorage(): StorageLike | null {
   try {
@@ -122,11 +129,13 @@ export class RoomStore {
   private readonly syncBurstSpacingMs: number
   private readonly ackTimeoutMs: number
   private readonly listeners = new Set<() => void>()
+  private readonly pendingAborts = new Set<() => void>()
 
   private syncTimer: ReturnType<typeof setInterval> | null = null
   private disposed = false
   private reconnectInFlight = false
   private manualSessionActionInFlight = false
+  private sessionSeq = 0
   private snapshot: RoomStoreSnapshot
 
   constructor(options: RoomStoreOptions = {}) {
@@ -143,7 +152,8 @@ export class RoomStore {
       autoConnect: false,
       ...options.socketOptions,
     }
-    this.socket = options.url ? io(options.url, socketOpts) : io(socketOpts)
+    const targetUrl = options.url ?? defaultServerUrl()
+    this.socket = targetUrl ? io(targetUrl, socketOpts) : io(socketOpts)
 
     this.snapshot = {
       connection: 'disconnected',
@@ -152,6 +162,7 @@ export class RoomStore {
       privateState: null,
       playerId: null,
       reconnectToken: null,
+      storedSession: readStoredSession(this.storage, this.storageKey),
       lastSolved: null,
       lastError: null,
       clock: this.clockSync.getSnapshot(),
@@ -182,7 +193,7 @@ export class RoomStore {
   }
 
   getStoredSession(): StoredSession | null {
-    return readStoredSession(this.storage, this.storageKey)
+    return this.snapshot.storedSession
   }
 
   getServerNow(): number {
@@ -214,25 +225,41 @@ export class RoomStore {
     }
 
     return new Promise((resolve, reject) => {
+      let settled = false
       const timer = setTimeout(() => {
+        if (settled) return
+        settled = true
         cleanup()
         reject(new Error('Timed out connecting to game server'))
       }, this.ackTimeoutMs)
 
+      const abort = () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(new Error('RoomStore has been disposed'))
+      }
+
       const onConnect = () => {
+        if (settled) return
+        settled = true
         cleanup()
         resolve()
       }
       const onError = (err: Error) => {
+        if (settled) return
+        settled = true
         cleanup()
         reject(err)
       }
       const cleanup = () => {
         clearTimeout(timer)
+        this.pendingAborts.delete(abort)
         this.socket.off('connect', onConnect)
         this.socket.off('connect_error', onError)
       }
 
+      this.pendingAborts.add(abort)
       this.socket.once('connect', onConnect)
       this.socket.once('connect_error', onError)
       this.socket.connect()
@@ -254,6 +281,7 @@ export class RoomStore {
     name: string,
     settings?: Partial<MatchSettings>
   ): Promise<AckResult<RoomSessionAck>> {
+    const seq = ++this.sessionSeq
     this.manualSessionActionInFlight = true
     try {
       const connected = await this.ensureConnected()
@@ -261,7 +289,9 @@ export class RoomStore {
 
       const payload = settings ? { name, settings } : { name }
       const res = await this.emitAck<RoomSessionAck>('room:create', payload)
-      this.applySessionAck(res)
+      if (!this.disposed && seq === this.sessionSeq) {
+        this.applySessionAck(res)
+      }
       return res
     } finally {
       this.manualSessionActionInFlight = false
@@ -269,13 +299,16 @@ export class RoomStore {
   }
 
   async joinRoom(code: string, name: string): Promise<AckResult<RoomSessionAck>> {
+    const seq = ++this.sessionSeq
     this.manualSessionActionInFlight = true
     try {
       const connected = await this.ensureConnected()
       if (!connected.ok) return connected
 
       const res = await this.emitAck<RoomSessionAck>('room:join', { code, name })
-      this.applySessionAck(res)
+      if (!this.disposed && seq === this.sessionSeq) {
+        this.applySessionAck(res)
+      }
       return res
     } finally {
       this.manualSessionActionInFlight = false
@@ -294,12 +327,16 @@ export class RoomStore {
       return err
     }
 
+    const seq = ++this.sessionSeq
     this.manualSessionActionInFlight = true
     try {
       const connected = await this.ensureConnected()
       if (!connected.ok) return connected
 
       const res = await this.emitAck<RoomSessionAck>('room:reconnect', target)
+      if (this.disposed || seq !== this.sessionSeq) {
+        return res
+      }
       if (res.ok) {
         this.applySessionAck(res)
       } else {
@@ -315,14 +352,17 @@ export class RoomStore {
   }
 
   async leaveRoom(): Promise<AckResult> {
+    const seq = ++this.sessionSeq
     if (!this.socket.connected) {
       this.clearSessionState()
       return { ok: true }
     }
     const res = await this.emitAck('room:leave')
-    this.clearSessionState()
-    if (!res.ok && res.code !== 'NOT_IN_ROOM') {
-      this.updateSnapshot({ lastError: { code: res.code, message: res.message } })
+    if (!this.disposed && seq === this.sessionSeq) {
+      this.clearSessionState()
+      if (!res.ok && res.code !== 'NOT_IN_ROOM') {
+        this.updateSnapshot({ lastError: { code: res.code, message: res.message } })
+      }
     }
     return res
   }
@@ -373,12 +413,23 @@ export class RoomStore {
     return res
   }
 
-  async submitGuess(payload: GuessSubmitPayload): Promise<AckResult<GuessSubmitAck>> {
+  async submitGuess(
+    payload: GuessSubmitPayload,
+    options?: { suppressRaceError?: boolean }
+  ): Promise<AckResult<GuessSubmitAck>> {
     const res = await this.emitAck<GuessSubmitAck>('guess:submit', payload)
     if (res.ok) {
       this.updateSnapshot({ lastError: null })
     } else {
-      this.updateSnapshot({ lastError: { code: res.code, message: res.message } })
+      const benignRace =
+        options?.suppressRaceError &&
+        (res.code === 'INVALID_PHASE' ||
+          res.code === 'ALREADY_SOLVED' ||
+          res.code === 'STALE_ROUND' ||
+          res.code === 'STALE_TICK')
+      if (!benignRace) {
+        this.updateSnapshot({ lastError: { code: res.code, message: res.message } })
+      }
     }
     return res
   }
@@ -393,6 +444,10 @@ export class RoomStore {
     if (this.disposed) return
     this.disposed = true
     this.stopSyncTimer()
+    for (const abort of Array.from(this.pendingAborts)) {
+      abort()
+    }
+    this.pendingAborts.clear()
     this.socket.removeAllListeners()
     this.socket.disconnect()
     this.socket.close()
@@ -438,24 +493,28 @@ export class RoomStore {
 
     this.socket.on('room:state', room => {
       if (this.disposed) return
+      const phaseChanged = room.phase !== this.snapshot.room?.phase
       const clearSolved = room.phase === 'LOBBY' || room.phase === 'WORD_SELECTION'
       this.updateSnapshot({
         room,
         ...(clearSolved ? { lastSolved: null } : {}),
+        ...(phaseChanged ? { lastError: null } : {}),
       })
     })
 
     this.socket.on('player:private', privateState => {
       if (this.disposed) return
-      writeStoredSession(this.storage, this.storageKey, {
+      const session: StoredSession = {
         code: privateState.roomCode,
         playerId: privateState.playerId,
         reconnectToken: privateState.reconnectToken,
-      })
+      }
+      writeStoredSession(this.storage, this.storageKey, session)
       this.updateSnapshot({
         privateState,
         playerId: privateState.playerId,
         reconnectToken: privateState.reconnectToken,
+        storedSession: session,
       })
     })
 
@@ -466,6 +525,7 @@ export class RoomStore {
 
     this.socket.on('room:closed', () => {
       if (this.disposed) return
+      this.sessionSeq++
       this.clearSessionState()
     })
   }
@@ -531,9 +591,24 @@ export class RoomStore {
 
     return new Promise(resolve => {
       let settled = false
+      const cleanup = () => {
+        clearTimeout(timer)
+        this.pendingAborts.delete(abort)
+      }
+      const abort = () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve({
+          ok: false,
+          code: 'NOT_IN_ROOM',
+          message: 'RoomStore has been disposed',
+        })
+      }
       const timer = setTimeout(() => {
         if (settled) return
         settled = true
+        cleanup()
         resolve({
           ok: false,
           code: 'NOT_IN_ROOM',
@@ -541,10 +616,11 @@ export class RoomStore {
         })
       }, this.ackTimeoutMs)
 
+      this.pendingAborts.add(abort)
       ;(this.socket.emit as (...a: unknown[]) => void)(event, ...args, (res: AckResult<T>) => {
         if (settled) return
         settled = true
-        clearTimeout(timer)
+        cleanup()
         resolve(res)
       })
     })
@@ -552,15 +628,17 @@ export class RoomStore {
 
   private applySessionAck(res: AckResult<RoomSessionAck>): void {
     if (res.ok) {
-      writeStoredSession(this.storage, this.storageKey, {
+      const session: StoredSession = {
         code: res.room.code,
         playerId: res.playerId,
         reconnectToken: res.reconnectToken,
-      })
+      }
+      writeStoredSession(this.storage, this.storageKey, session)
       this.updateSnapshot({
         room: res.room,
         playerId: res.playerId,
         reconnectToken: res.reconnectToken,
+        storedSession: session,
         lastError: null,
       })
     } else {
@@ -584,7 +662,7 @@ export class RoomStore {
         reconnectToken: this.snapshot.reconnectToken,
       }
     }
-    return readStoredSession(this.storage, this.storageKey)
+    return this.snapshot.storedSession
   }
 
   private clearSessionState(): void {
@@ -594,6 +672,7 @@ export class RoomStore {
       privateState: null,
       playerId: null,
       reconnectToken: null,
+      storedSession: null,
       lastSolved: null,
     })
   }

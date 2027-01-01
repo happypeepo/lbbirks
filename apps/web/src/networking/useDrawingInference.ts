@@ -68,6 +68,7 @@ export class SyncedInferenceDriver {
   private inFlight = false
   private lastEvaluatedTick = 0
   private lastFingerprint: string | null = null
+  private lastSubmittedFingerprint: string | null = null
   private lastScores: Float32Array | null = null
   private lastDisplayedCategoryId: number | null = null
   private state: SyncedInferenceState = {
@@ -100,6 +101,7 @@ export class SyncedInferenceDriver {
   clearCanvasCache(): void {
     this.epoch++
     this.lastFingerprint = null
+    this.lastSubmittedFingerprint = null
     this.lastScores = null
     this.lastDisplayedCategoryId = null
     this.state = {
@@ -116,6 +118,7 @@ export class SyncedInferenceDriver {
     this.epoch++
     this.lastEvaluatedTick = 0
     this.lastFingerprint = null
+    this.lastSubmittedFingerprint = null
     this.lastScores = null
     this.lastDisplayedCategoryId = null
     this.state = {
@@ -130,6 +133,13 @@ export class SyncedInferenceDriver {
       inFlight: this.inFlight,
     }
     this.emit()
+  }
+
+  dispose(): void {
+    this.epoch++
+    this.lastFingerprint = null
+    this.lastSubmittedFingerprint = null
+    this.lastScores = null
   }
 
   async pollTick(): Promise<void> {
@@ -148,6 +158,7 @@ export class SyncedInferenceDriver {
 
     if (!preprocessed) {
       this.lastFingerprint = null
+      this.lastSubmittedFingerprint = null
       this.lastScores = null
       this.lastDisplayedCategoryId = null
       this.state = {
@@ -171,7 +182,7 @@ export class SyncedInferenceDriver {
         threshold: currentThreshold,
         isBlank: false,
       }
-      this.evaluateScores(this.lastScores, tick, totalTicks)
+      this.evaluateScores(this.lastScores, tick, totalTicks, preprocessed.fingerprint)
       return
     }
 
@@ -200,7 +211,7 @@ export class SyncedInferenceDriver {
         latencyMs: result.latencyMs,
         tensorCount: result.tensorCount,
       }
-      this.evaluateScores(result.scores, tick, totalTicks)
+      this.evaluateScores(result.scores, tick, totalTicks, preprocessed.fingerprint)
     } catch {
       // Model errors are surfaced through DoodleNetRuntime snapshot.
     } finally {
@@ -210,7 +221,12 @@ export class SyncedInferenceDriver {
     }
   }
 
-  private evaluateScores(scores: Float32Array, tick: number, totalTicks: number): void {
+  private evaluateScores(
+    scores: Float32Array,
+    tick: number,
+    totalTicks: number,
+    fingerprint: string
+  ): void {
     const top = argmaxScore(scores)
     if (!top) {
       this.state = { ...this.state, currentGuess: null }
@@ -240,7 +256,10 @@ export class SyncedInferenceDriver {
       displayedGuess: nextDisplayed,
     }
     this.emit()
-    this.onQualifyingGuess(enriched)
+    if (fingerprint !== this.lastSubmittedFingerprint) {
+      this.lastSubmittedFingerprint = fingerprint
+      this.onQualifyingGuess(enriched)
+    }
   }
 
   private emit(): void {
@@ -286,7 +305,7 @@ export function useDrawingInference({
 
   const runtimeRef = useRef<DoodleNetRuntime | null>(null)
   const driverRef = useRef<SyncedInferenceDriver | null>(null)
-  const lastReportedReadyRef = useRef<boolean | null>(null)
+  const lastReportedReadyKeyRef = useRef<string | null>(null)
   const lastResetKeyRef = useRef<string>('')
 
   const [modelSnap, setModelSnap] = useState<ModelSnapshot>({
@@ -332,20 +351,25 @@ export function useDrawingInference({
   const inRoom = Boolean(room && snap.playerId && snap.connection === 'connected')
   const isModelReady = modelSnap.status === 'ready'
   const serverSeesReady = myPlayer?.modelReady ?? false
+  const reportKey = inRoom && room && snap.playerId ? `${room.code}:${snap.playerId}:${isModelReady}` : null
 
   useEffect(() => {
-    if (!inRoom) {
-      lastReportedReadyRef.current = null
+    if (!reportKey) {
+      lastReportedReadyKeyRef.current = null
       return
     }
     if (serverSeesReady === isModelReady) {
-      lastReportedReadyRef.current = isModelReady
+      lastReportedReadyKeyRef.current = reportKey
       return
     }
-    if (lastReportedReadyRef.current === isModelReady) return
-    lastReportedReadyRef.current = isModelReady
-    void store.setModelReady(isModelReady)
-  }, [inRoom, isModelReady, serverSeesReady, store])
+    if (lastReportedReadyKeyRef.current === reportKey) return
+    lastReportedReadyKeyRef.current = reportKey
+    void store.setModelReady(isModelReady).then(res => {
+      if (!res.ok && lastReportedReadyKeyRef.current === reportKey) {
+        lastReportedReadyKeyRef.current = null
+      }
+    })
+  }, [reportKey, isModelReady, serverSeesReady, store])
 
   // Clear canvas & reset inference state whenever a new round starts or we leave DRAWING.
   const phase = room?.phase ?? null
@@ -404,12 +428,15 @@ export function useDrawingInference({
         if (!latestRoom || latestRoom.phase !== 'DRAWING' || latestRoom.round !== activeRound) return
         const me = latestRoom.players.find(p => p.id === store.getSnapshot().playerId)
         if (!me || me.solved) return
-        void store.submitGuess({
-          round: activeRound,
-          tick: guess.tick,
-          categoryId: guess.id,
-          confidence: guess.confidence,
-        })
+        void store.submitGuess(
+          {
+            round: activeRound,
+            tick: guess.tick,
+            categoryId: guess.id,
+            confidence: guess.confidence,
+          },
+          { suppressRaceError: true }
+        )
       },
       onState: next => {
         if (!cancelled) setInfState(next)
@@ -427,6 +454,7 @@ export function useDrawingInference({
     return () => {
       cancelled = true
       clearInterval(timer)
+      driver.dispose()
       if (driverRef.current === driver) driverRef.current = null
     }
   }, [activeDrawing, room?.code, room?.round, room?.totalTicks, mode, drawingRef, store])

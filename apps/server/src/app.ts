@@ -19,6 +19,17 @@ import { MultiplayerEngine, type EngineOptions } from './engine.ts'
 
 export type AppOptions = {
   engine?: Omit<EngineOptions, 'hooks'>
+  corsOrigin?: string | string[] | boolean
+}
+
+function parseCorsOrigin(raw: string | undefined): string | string[] | undefined {
+  if (!raw) return undefined
+  const origins = raw
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean)
+  if (origins.length === 0) return undefined
+  return origins.length === 1 ? origins[0] : origins
 }
 
 function reply<T extends object>(
@@ -30,8 +41,10 @@ function reply<T extends object>(
 
 export function createApp(options: AppOptions = {}) {
   const app = Fastify()
+  const corsOrigin = options.corsOrigin ?? parseCorsOrigin(process.env.CORS_ORIGIN)
   const io = new Server<ClientToServerEvents, ServerToClientEvents>(app.server, {
     serveClient: false,
+    ...(corsOrigin !== undefined ? { cors: { origin: corsOrigin } } : {}),
   })
   const config = { categories: categories.length, tickMs }
 

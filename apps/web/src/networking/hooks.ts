@@ -28,25 +28,33 @@ export type RoomProviderProps = {
 }
 
 export function RoomProvider({ store, options, children }: RoomProviderProps) {
-  const [internalStore, setInternalStore] = useState<RoomStore | null>(() =>
-    store ? null : new RoomStore(options)
-  )
-  const ownedRef = useRef<RoomStore | null>(internalStore)
-  ownedRef.current = store ? null : internalStore
+  const ownedRef = useRef<RoomStore | null>(null)
+  const [, forceRender] = useState(0)
+
+  if (!store && (!ownedRef.current || ownedRef.current.isDisposed())) {
+    ownedRef.current = new RoomStore(options)
+  }
+  const activeStore = store ?? ownedRef.current!
 
   useEffect(() => {
-    if (store) return
-    if (!ownedRef.current || ownedRef.current.isDisposed()) {
-      const fresh = new RoomStore(options)
-      ownedRef.current = fresh
-      setInternalStore(fresh)
+    if (store) {
+      if (ownedRef.current && !ownedRef.current.isDisposed()) {
+        ownedRef.current.dispose()
+        ownedRef.current = null
+      }
+      return
     }
+    if (!ownedRef.current || ownedRef.current.isDisposed()) {
+      ownedRef.current = new RoomStore(options)
+      forceRender(n => n + 1)
+    }
+    const owned = ownedRef.current
     return () => {
-      ownedRef.current?.dispose()
+      owned.dispose()
+      if (ownedRef.current === owned) ownedRef.current = null
     }
   }, [store])
 
-  const activeStore = store ?? internalStore!
   return createElement(RoomStoreContext.Provider, { value: activeStore }, children)
 }
 
@@ -101,7 +109,7 @@ export function useRoom() {
     myPlayer,
     lastError: snap.lastError,
     clock: snap.clock,
-    storedSession: store.getStoredSession(),
+    storedSession: snap.storedSession,
     createRoom,
     joinRoom,
     reconnect,
