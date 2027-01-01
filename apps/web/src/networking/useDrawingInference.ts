@@ -1,0 +1,489 @@
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
+import { categories, tickMs, type Drawing, type Guess } from '../../../../packages/shared/game.ts'
+import { qualifiesForRound, thresholdForTick } from '../../../../packages/shared/scoring.ts'
+import {
+  DoodleNetRuntime,
+  type InferenceBackend,
+  type ModelSnapshot,
+  type ModelStatus,
+  type TopPrediction,
+} from '../ai/model.ts'
+import { preprocessImageData, type PreprocessMode, type RasterSource } from '../ai/preprocess.ts'
+import { useRoomSnapshot, useRoomStore } from './hooks.ts'
+
+export type DrawingGuess = Guess & {
+  label: string
+}
+
+export type SyncedInferenceState = {
+  currentTick: number
+  threshold: number
+  isBlank: boolean
+  currentGuess: DrawingGuess | null
+  displayedGuess: DrawingGuess | null
+  top5: TopPrediction[]
+  latencyMs: number | null
+  tensorCount: number
+  inFlight: boolean
+}
+
+export type SyncedInferenceDriverOptions = {
+  getSnapshot: () => RasterSource | null
+  getLogicalTick: () => number
+  getTotalTicks: () => number
+  classify: (pixels28x28: Float32Array) => Promise<{
+    scores: Float32Array
+    latencyMs: number
+    tensorCount: number
+    top5: TopPrediction[]
+  }>
+  onQualifyingGuess: (guess: DrawingGuess) => void
+  onState?: (state: SyncedInferenceState) => void
+  mode?: PreprocessMode
+  yieldToMain?: () => Promise<void>
+}
+
+function argmaxScore(scores: Float32Array): { id: number; confidence: number } | null {
+  if (scores.length !== categories.length) return null
+  let bestId = 0
+  for (let i = 0; i < scores.length; i++) {
+    const val = scores[i]
+    if (!Number.isFinite(val) || val < 0 || val > 1) return null
+    if (val > scores[bestId]) bestId = i
+  }
+  return { id: bestId, confidence: scores[bestId] }
+}
+
+export class SyncedInferenceDriver {
+  private readonly getSnapshot: () => RasterSource | null
+  private readonly getLogicalTick: () => number
+  private readonly getTotalTicks: () => number
+  private readonly classify: SyncedInferenceDriverOptions['classify']
+  private readonly onQualifyingGuess: (guess: DrawingGuess) => void
+  private readonly onState?: (state: SyncedInferenceState) => void
+  private readonly mode: PreprocessMode
+  private readonly yieldToMain: () => Promise<void>
+
+  private epoch = 0
+  private inFlight = false
+  private lastEvaluatedTick = 0
+  private lastFingerprint: string | null = null
+  private lastSubmittedFingerprint: string | null = null
+  private lastScores: Float32Array | null = null
+  private lastDisplayedCategoryId: number | null = null
+  private state: SyncedInferenceState = {
+    currentTick: 0,
+    threshold: 0.70,
+    isBlank: true,
+    currentGuess: null,
+    displayedGuess: null,
+    top5: [],
+    latencyMs: null,
+    tensorCount: 0,
+    inFlight: false,
+  }
+
+  constructor(options: SyncedInferenceDriverOptions) {
+    this.getSnapshot = options.getSnapshot
+    this.getLogicalTick = options.getLogicalTick
+    this.getTotalTicks = options.getTotalTicks
+    this.classify = options.classify
+    this.onQualifyingGuess = options.onQualifyingGuess
+    this.onState = options.onState
+    this.mode = options.mode ?? 'bbox'
+    this.yieldToMain = options.yieldToMain ?? (() => new Promise(resolve => setTimeout(resolve, 0)))
+  }
+
+  getState(): SyncedInferenceState {
+    return { ...this.state, top5: [...this.state.top5] }
+  }
+
+  clearCanvasCache(): void {
+    this.epoch++
+    this.lastFingerprint = null
+    this.lastSubmittedFingerprint = null
+    this.lastScores = null
+    this.lastDisplayedCategoryId = null
+    this.state = {
+      ...this.state,
+      isBlank: true,
+      currentGuess: null,
+      displayedGuess: null,
+      top5: [],
+    }
+    this.emit()
+  }
+
+  resetRound(totalTicks = 120): void {
+    this.epoch++
+    this.lastEvaluatedTick = 0
+    this.lastFingerprint = null
+    this.lastSubmittedFingerprint = null
+    this.lastScores = null
+    this.lastDisplayedCategoryId = null
+    this.state = {
+      currentTick: 0,
+      threshold: thresholdForTick(1, totalTicks),
+      isBlank: true,
+      currentGuess: null,
+      displayedGuess: null,
+      top5: [],
+      latencyMs: null,
+      tensorCount: this.state.tensorCount,
+      inFlight: this.inFlight,
+    }
+    this.emit()
+  }
+
+  dispose(): void {
+    this.epoch++
+    this.lastFingerprint = null
+    this.lastSubmittedFingerprint = null
+    this.lastScores = null
+  }
+
+  async pollTick(): Promise<void> {
+    const totalTicks = this.getTotalTicks()
+    if (totalTicks < 1) return
+    const tick = this.getLogicalTick()
+    if (tick < 1 || tick > totalTicks || tick <= this.lastEvaluatedTick) return
+    if (this.inFlight) return
+
+    this.lastEvaluatedTick = tick
+    const currentThreshold = thresholdForTick(tick, totalTicks)
+    const capturedEpoch = this.epoch
+
+    const raw = this.getSnapshot()
+    const preprocessed = raw ? preprocessImageData(raw, { mode: this.mode }) : null
+
+    if (!preprocessed) {
+      this.lastFingerprint = null
+      this.lastSubmittedFingerprint = null
+      this.lastScores = null
+      this.lastDisplayedCategoryId = null
+      this.state = {
+        ...this.state,
+        currentTick: tick,
+        threshold: currentThreshold,
+        isBlank: true,
+        currentGuess: null,
+        displayedGuess: null,
+        top5: [],
+      }
+      this.emit()
+      return
+    }
+
+    // Unchanged canvas: reuse cached softmax probabilities to catch threshold drops cleanly.
+    if (preprocessed.fingerprint === this.lastFingerprint && this.lastScores !== null) {
+      this.state = {
+        ...this.state,
+        currentTick: tick,
+        threshold: currentThreshold,
+        isBlank: false,
+      }
+      this.evaluateScores(this.lastScores, tick, totalTicks, preprocessed.fingerprint)
+      return
+    }
+
+    this.inFlight = true
+    this.state = {
+      ...this.state,
+      currentTick: tick,
+      threshold: currentThreshold,
+      isBlank: false,
+      inFlight: true,
+    }
+    this.emit()
+
+    try {
+      await this.yieldToMain()
+      if (capturedEpoch !== this.epoch) return
+
+      const result = await this.classify(preprocessed.pixels)
+      if (capturedEpoch !== this.epoch) return
+
+      this.lastFingerprint = preprocessed.fingerprint
+      this.lastScores = result.scores
+      this.state = {
+        ...this.state,
+        top5: result.top5,
+        latencyMs: result.latencyMs,
+        tensorCount: result.tensorCount,
+      }
+      this.evaluateScores(result.scores, tick, totalTicks, preprocessed.fingerprint)
+    } catch {
+      // Model errors are surfaced through DoodleNetRuntime snapshot.
+    } finally {
+      this.inFlight = false
+      this.state = { ...this.state, inFlight: false }
+      this.emit()
+    }
+  }
+
+  private evaluateScores(
+    scores: Float32Array,
+    tick: number,
+    totalTicks: number,
+    fingerprint: string
+  ): void {
+    const top = argmaxScore(scores)
+    if (!top) {
+      this.state = { ...this.state, currentGuess: null }
+      this.emit()
+      return
+    }
+
+    const candidate: Guess = { id: top.id, confidence: top.confidence, tick }
+    if (!qualifiesForRound(candidate, totalTicks)) {
+      this.state = { ...this.state, currentGuess: null }
+      this.emit()
+      return
+    }
+
+    const enriched: DrawingGuess = {
+      ...candidate,
+      label: categories[candidate.id] ?? `#${candidate.id}`,
+    }
+
+    const nextDisplayed =
+      enriched.id === this.lastDisplayedCategoryId ? this.state.displayedGuess : enriched
+    this.lastDisplayedCategoryId = enriched.id
+
+    this.state = {
+      ...this.state,
+      currentGuess: enriched,
+      displayedGuess: nextDisplayed,
+    }
+    this.emit()
+    if (fingerprint !== this.lastSubmittedFingerprint) {
+      this.lastSubmittedFingerprint = fingerprint
+      this.onQualifyingGuess(enriched)
+    }
+  }
+
+  private emit(): void {
+    this.onState?.(this.getState())
+  }
+}
+
+export type UseDrawingInferenceOptions = {
+  drawingRef: RefObject<Drawing | null>
+  enabled?: boolean
+  backend?: InferenceBackend
+  mode?: PreprocessMode
+}
+
+export type UseDrawingInferenceResult = {
+  status: ModelStatus
+  backend: InferenceBackend | null
+  error: string | null
+  loadMs: number | null
+  warmupMs: number | null
+  retry: () => Promise<void>
+  currentGuess: DrawingGuess | null
+  displayedGuess: DrawingGuess | null
+  top5: TopPrediction[]
+  latencyMs: number | null
+  tensorCount: number
+  currentTick: number
+  threshold: number
+  isBlank: boolean
+  clearCanvas: () => void
+}
+
+export function useDrawingInference({
+  drawingRef,
+  enabled = true,
+  backend,
+  mode = 'bbox',
+}: UseDrawingInferenceOptions): UseDrawingInferenceResult {
+  const store = useRoomStore()
+  const snap = useRoomSnapshot()
+  const room = snap.room
+  const myPlayer = room && snap.playerId ? room.players.find(p => p.id === snap.playerId) ?? null : null
+
+  const runtimeRef = useRef<DoodleNetRuntime | null>(null)
+  const driverRef = useRef<SyncedInferenceDriver | null>(null)
+  const lastReportedReadyKeyRef = useRef<string | null>(null)
+  const lastResetKeyRef = useRef<string>('')
+
+  const [modelSnap, setModelSnap] = useState<ModelSnapshot>({
+    status: 'idle',
+    backend: null,
+    webGpuAvailable: false,
+    loadMs: null,
+    warmupMs: null,
+    tensorCount: 0,
+    cached: false,
+    error: null,
+  })
+
+  const [infState, setInfState] = useState<SyncedInferenceState>({
+    currentTick: 0,
+    threshold: 0.70,
+    isBlank: true,
+    currentGuess: null,
+    displayedGuess: null,
+    top5: [],
+    latencyMs: null,
+    tensorCount: 0,
+    inFlight: false,
+  })
+
+  // Own and auto-load DoodleNetRuntime safely under React 19 StrictMode.
+  useEffect(() => {
+    const preferred: readonly InferenceBackend[] | undefined = backend ? [backend] : undefined
+    const runtime = new DoodleNetRuntime({ preferredBackends: preferred })
+    runtimeRef.current = runtime
+    setModelSnap(runtime.getSnapshot())
+    const unsub = runtime.subscribe(next => setModelSnap(next))
+    void runtime.load(preferred)
+
+    return () => {
+      unsub()
+      runtime.dispose()
+      if (runtimeRef.current === runtime) runtimeRef.current = null
+    }
+  }, [backend])
+
+  // Sync local model readiness to the room whenever connected & in a room.
+  const inRoom = Boolean(room && snap.playerId && snap.connection === 'connected')
+  const isModelReady = modelSnap.status === 'ready'
+  const serverSeesReady = myPlayer?.modelReady ?? false
+  const reportKey = inRoom && room && snap.playerId ? `${room.code}:${snap.playerId}:${isModelReady}` : null
+
+  useEffect(() => {
+    if (!reportKey) {
+      lastReportedReadyKeyRef.current = null
+      return
+    }
+    if (serverSeesReady === isModelReady) {
+      lastReportedReadyKeyRef.current = reportKey
+      return
+    }
+    if (lastReportedReadyKeyRef.current === reportKey) return
+    lastReportedReadyKeyRef.current = reportKey
+    void store.setModelReady(isModelReady).then(res => {
+      if (!res.ok && lastReportedReadyKeyRef.current === reportKey) {
+        lastReportedReadyKeyRef.current = null
+      }
+    })
+  }, [reportKey, isModelReady, serverSeesReady, store])
+
+  // Clear canvas & reset inference state whenever a new round starts or we leave DRAWING.
+  const phase = room?.phase ?? null
+  const round = room?.round ?? 0
+  const totalTicks = room?.totalTicks ?? 120
+  const solved = myPlayer?.solved ?? false
+
+  useEffect(() => {
+    const resetKey = `${room?.code ?? ''}:${round}:${phase ?? ''}`
+    if (lastResetKeyRef.current === resetKey) return
+    lastResetKeyRef.current = resetKey
+
+    if (phase === 'WORD_SELECTION' || phase === 'COUNTDOWN' || phase === 'LOBBY') {
+      drawingRef.current?.clear()
+      driverRef.current?.resetRound(totalTicks)
+      setInfState(prev => ({
+        ...prev,
+        currentTick: 0,
+        threshold: thresholdForTick(1, totalTicks),
+        isBlank: true,
+        currentGuess: null,
+        displayedGuess: null,
+        top5: [],
+      }))
+    }
+  }, [room?.code, round, phase, totalTicks, drawingRef])
+
+  // Run synchronized server-tick inference strictly during DRAWING while unsolved.
+  const activeDrawing =
+    enabled &&
+    isModelReady &&
+    phase === 'DRAWING' &&
+    room?.roundStartAt !== null &&
+    !solved
+
+  useEffect(() => {
+    if (!activeDrawing || !room) return
+
+    const activeRound = room.round
+    const activeTotalTicks = room.totalTicks
+    let cancelled = false
+
+    const driver = new SyncedInferenceDriver({
+      mode,
+      getSnapshot: () => drawingRef.current?.snapshot() ?? null,
+      getLogicalTick: () => store.getLogicalTick(),
+      getTotalTicks: () => activeTotalTicks,
+      classify: async pixels => {
+        const runtime = runtimeRef.current
+        if (!runtime) throw new Error('Runtime disposed')
+        return runtime.classify(pixels)
+      },
+      onQualifyingGuess: guess => {
+        if (cancelled) return
+        const latestRoom = store.getSnapshot().room
+        if (!latestRoom || latestRoom.phase !== 'DRAWING' || latestRoom.round !== activeRound) return
+        const me = latestRoom.players.find(p => p.id === store.getSnapshot().playerId)
+        if (!me || me.solved) return
+        void store.submitGuess(
+          {
+            round: activeRound,
+            tick: guess.tick,
+            categoryId: guess.id,
+            confidence: guess.confidence,
+          },
+          { suppressRaceError: true }
+        )
+      },
+      onState: next => {
+        if (!cancelled) setInfState(next)
+      },
+    })
+    driverRef.current = driver
+    driver.resetRound(activeTotalTicks)
+
+    void driver.pollTick()
+    const pollIntervalMs = Math.min(100, Math.floor(tickMs / 5))
+    const timer = setInterval(() => {
+      if (!cancelled) void driver.pollTick()
+    }, pollIntervalMs)
+
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+      driver.dispose()
+      if (driverRef.current === driver) driverRef.current = null
+    }
+  }, [activeDrawing, room?.code, room?.round, room?.totalTicks, mode, drawingRef, store])
+
+  const retry = useCallback(async () => {
+    const preferred: readonly InferenceBackend[] | undefined = backend ? [backend] : undefined
+    await runtimeRef.current?.retry(preferred)
+  }, [backend])
+
+  const clearCanvas = useCallback(() => {
+    drawingRef.current?.clear()
+    driverRef.current?.clearCanvasCache()
+  }, [drawingRef])
+
+  return {
+    status: modelSnap.status,
+    backend: modelSnap.backend,
+    error: modelSnap.error,
+    loadMs: modelSnap.loadMs,
+    warmupMs: modelSnap.warmupMs,
+    retry,
+    currentGuess: infState.currentGuess,
+    displayedGuess: infState.displayedGuess,
+    top5: infState.top5,
+    latencyMs: infState.latencyMs,
+    tensorCount: infState.tensorCount || modelSnap.tensorCount,
+    currentTick: infState.currentTick,
+    threshold: infState.threshold,
+    isBlank: infState.isBlank,
+    clearCanvas,
+  }
+}
