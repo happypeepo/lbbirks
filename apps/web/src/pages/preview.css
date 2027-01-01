@@ -1,0 +1,15 @@
+/* Development harness chrome only. */
+.lb-top { position: sticky; top: 0; z-index: 1; padding: .25rem 0; background: #f7f4ea }
+.lb-badge { padding: .2rem .6rem; border: 2px dashed #232345; border-radius: 1rem; font-weight: 700 }
+.lb-dev {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem; margin-top: .5rem;
+  padding: .5rem .75rem; border-radius: .8rem; background: #232345; color: #f7f4ea; font-size: .85rem;
+}
+.lb-dev button {
+  width: auto; min-height: 44px; padding: .3rem .8rem; background: #f7f4ea; color: #232345;
+  border-radius: .6rem;
+}
+.lb-dev button:hover { background: #ffd45c }
+.lb-dev button:disabled { opacity: .5; cursor: not-allowed }
+.lb-dev select { min-height: 44px; font: inherit }
+.lb-dev :focus-visible { outline: 3px solid #ffd45c; outline-offset: 2px }
