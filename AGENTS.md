@@ -14,6 +14,14 @@ Determine the contributor from their request, current task branch or authenticat
 
 Everyone owns tests for their feature. Use separate test files per task under tests/*.test.ts or tests/e2e/*.spec.ts. Keep local styles scoped. Preserve existing component props and exports. Bhoumik owns shared wiring, dependency changes and lockfile coordination. For a missing dependency on another feature, create a typed fixture or adapter in your area, document the needed interface in the PR and continue with the preview. Keep fake data out of live matches. Do not wait for someone else to merge.
 
+## Stay synced with `origin/main`
+
+Periodically pull and integrate `origin/main` (`git fetch origin && git merge origin/main`) when starting a task, between milestones during long sessions, and before opening a PR so every branch stays aligned with merged AI, networking, and UI changes.
+
+Live AI & multiplayer integration points (supporting 2–32 simultaneous players per room):
+- Typed React hooks in `apps/web/src/networking/index.ts` (`RoomProvider`, `useRoom`, `useGameState`, `useWordSelection`, `useRoundTimer`, `useLeaderboard`, `useDrawingInference`) — `@meddebug` and `@mru303` can wire gameplay/pages directly against these instead of raw Socket.IO events.
+- Local dev previews: `/preview/inference` (standalone DoodleNet benchmark & live predictions) and `/preview/play` (full end-to-end Classic multiplayer reference flow).
+
 ## Test every change
 
 1. Read docs/classic.md and nearby code. Use Node 24, npm ci and npx playwright install chromium webkit. Run baseline checks. Never commit secrets, recordings of real users, generated reports or node_modules.

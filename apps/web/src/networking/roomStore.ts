@@ -1,0 +1,686 @@
+import { io, type ManagerOptions, type Socket, type SocketOptions } from 'socket.io-client'
+import type {
+  AckResult,
+  ClientToServerEvents,
+  ClockSyncAck,
+  ErrorCode,
+  GuessSubmitAck,
+  GuessSubmitPayload,
+  PlayerSolvedEvent,
+  RoomSessionAck,
+  RoomStateAck,
+  ServerConfigEvent,
+  ServerToClientEvents,
+  WordSelectAck,
+} from '../../../../packages/shared/protocol.ts'
+import type {
+  MatchSettings,
+  PrivatePlayerState,
+  PublicRoomState,
+} from '../../../../packages/shared/state.ts'
+import { ClockSync, type ClockSyncSnapshot } from './clockSync.ts'
+
+export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'reconnecting'
+
+export type StoredSession = {
+  code: string
+  playerId: string
+  reconnectToken: string
+}
+
+export type StorageLike = {
+  getItem(key: string): string | null
+  setItem(key: string, value: string): void
+  removeItem(key: string): void
+}
+
+export type RoomStoreSnapshot = {
+  connection: ConnectionStatus
+  config: ServerConfigEvent | null
+  room: PublicRoomState | null
+  privateState: PrivatePlayerState | null
+  playerId: string | null
+  reconnectToken: string | null
+  storedSession: StoredSession | null
+  lastSolved: PlayerSolvedEvent | null
+  lastError: { code: ErrorCode; message: string } | null
+  clock: ClockSyncSnapshot
+}
+
+export type RoomStoreOptions = {
+  url?: string
+  socketOptions?: Partial<ManagerOptions & SocketOptions>
+  autoConnect?: boolean
+  autoReconnectSession?: boolean
+  storage?: StorageLike | null
+  storageKey?: string
+  syncIntervalMs?: number
+  syncBurstCount?: number
+  syncBurstSpacingMs?: number
+  ackTimeoutMs?: number
+  now?: () => number
+}
+
+const DEFAULT_STORAGE_KEY = 'lbbirks.session.v1'
+
+function defaultServerUrl(): string | undefined {
+  const env = (import.meta as { env?: Record<string, string | undefined> }).env
+  const url = env?.VITE_SERVER_URL?.trim()
+  return url && url.length > 0 ? url : undefined
+}
+
+function defaultSessionStorage(): StorageLike | null {
+  try {
+    if (typeof globalThis !== 'undefined' && 'sessionStorage' in globalThis && globalThis.sessionStorage) {
+      return globalThis.sessionStorage
+    }
+  } catch {
+    // Private browsing / restricted sandbox
+  }
+  return null
+}
+
+function readStoredSession(storage: StorageLike | null, key: string): StoredSession | null {
+  if (!storage) return null
+  try {
+    const raw = storage.getItem(key)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as unknown
+    if (
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      typeof (parsed as StoredSession).code === 'string' &&
+      typeof (parsed as StoredSession).playerId === 'string' &&
+      typeof (parsed as StoredSession).reconnectToken === 'string'
+    ) {
+      return {
+        code: (parsed as StoredSession).code,
+        playerId: (parsed as StoredSession).playerId,
+        reconnectToken: (parsed as StoredSession).reconnectToken,
+      }
+    }
+  } catch {
+    // Ignore corrupt or inaccessible storage
+  }
+  return null
+}
+
+function writeStoredSession(storage: StorageLike | null, key: string, session: StoredSession | null): void {
+  if (!storage) return
+  try {
+    if (session === null) {
+      storage.removeItem(key)
+    } else {
+      storage.setItem(key, JSON.stringify(session))
+    }
+  } catch {
+    // Ignore quota / private browsing errors
+  }
+}
+
+export class RoomStore {
+  private readonly socket: Socket<ServerToClientEvents, ClientToServerEvents>
+  private readonly clockSync: ClockSync
+  private readonly storage: StorageLike | null
+  private readonly storageKey: string
+  private readonly autoReconnectSession: boolean
+  private readonly syncIntervalMs: number
+  private readonly syncBurstCount: number
+  private readonly syncBurstSpacingMs: number
+  private readonly ackTimeoutMs: number
+  private readonly listeners = new Set<() => void>()
+  private readonly pendingAborts = new Set<() => void>()
+
+  private syncTimer: ReturnType<typeof setInterval> | null = null
+  private disposed = false
+  private reconnectInFlight = false
+  private manualSessionActionInFlight = false
+  private sessionSeq = 0
+  private snapshot: RoomStoreSnapshot
+
+  constructor(options: RoomStoreOptions = {}) {
+    this.clockSync = new ClockSync({ now: options.now })
+    this.storage = options.storage === undefined ? defaultSessionStorage() : options.storage
+    this.storageKey = options.storageKey ?? DEFAULT_STORAGE_KEY
+    this.autoReconnectSession = options.autoReconnectSession ?? true
+    this.syncIntervalMs = options.syncIntervalMs ?? 15_000
+    this.syncBurstCount = options.syncBurstCount ?? 3
+    this.syncBurstSpacingMs = options.syncBurstSpacingMs ?? 25
+    this.ackTimeoutMs = options.ackTimeoutMs ?? 5_000
+
+    const socketOpts: Partial<ManagerOptions & SocketOptions> = {
+      autoConnect: false,
+      ...options.socketOptions,
+    }
+    const targetUrl = options.url ?? defaultServerUrl()
+    this.socket = targetUrl ? io(targetUrl, socketOpts) : io(socketOpts)
+
+    this.snapshot = {
+      connection: 'disconnected',
+      config: null,
+      room: null,
+      privateState: null,
+      playerId: null,
+      reconnectToken: null,
+      storedSession: readStoredSession(this.storage, this.storageKey),
+      lastSolved: null,
+      lastError: null,
+      clock: this.clockSync.getSnapshot(),
+    }
+
+    this.bindSocketListeners()
+
+    if (options.autoConnect) {
+      void this.connect().catch(() => {
+        // Connection state updates via connect_error listener.
+      })
+    }
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  getSnapshot = (): RoomStoreSnapshot => {
+    return this.snapshot
+  }
+
+  isDisposed(): boolean {
+    return this.disposed
+  }
+
+  getStoredSession(): StoredSession | null {
+    return this.snapshot.storedSession
+  }
+
+  getServerNow(): number {
+    return this.clockSync.serverNow()
+  }
+
+  getLogicalTick(): number {
+    const room = this.snapshot.room
+    if (!room || room.phase !== 'DRAWING' || room.roundStartAt === null) return 0
+    return this.clockSync.logicalTick(room.roundStartAt, room.totalTicks)
+  }
+
+  getRemainingMs(endsAt: number | null): number {
+    return this.clockSync.remainingMs(endsAt)
+  }
+
+  clearError(): void {
+    if (this.snapshot.lastError !== null) {
+      this.updateSnapshot({ lastError: null })
+    }
+  }
+
+  connect(): Promise<void> {
+    if (this.disposed) return Promise.reject(new Error('RoomStore has been disposed'))
+    if (this.socket.connected) return Promise.resolve()
+
+    if (this.snapshot.connection === 'disconnected') {
+      this.updateSnapshot({ connection: 'connecting' })
+    }
+
+    return new Promise((resolve, reject) => {
+      let settled = false
+      const timer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(new Error('Timed out connecting to game server'))
+      }, this.ackTimeoutMs)
+
+      const abort = () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(new Error('RoomStore has been disposed'))
+      }
+
+      const onConnect = () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve()
+      }
+      const onError = (err: Error) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(err)
+      }
+      const cleanup = () => {
+        clearTimeout(timer)
+        this.pendingAborts.delete(abort)
+        this.socket.off('connect', onConnect)
+        this.socket.off('connect_error', onError)
+      }
+
+      this.pendingAborts.add(abort)
+      this.socket.once('connect', onConnect)
+      this.socket.once('connect_error', onError)
+      this.socket.connect()
+    })
+  }
+
+  async syncClock(): Promise<ClockSyncSnapshot> {
+    if (this.disposed || !this.socket.connected) return this.clockSync.getSnapshot()
+    const next = await this.clockSync.syncOnce(async clientSentAt => {
+      const res = await this.emitAck<ClockSyncAck>('clock:sync', { clientSentAt })
+      if (!res.ok) return { ok: false }
+      return { ok: true, serverTime: res.serverTime, clientSentAt: res.clientSentAt }
+    })
+    this.updateSnapshot({ clock: next })
+    return next
+  }
+
+  async createRoom(
+    name: string,
+    settings?: Partial<MatchSettings>
+  ): Promise<AckResult<RoomSessionAck>> {
+    const seq = ++this.sessionSeq
+    this.manualSessionActionInFlight = true
+    try {
+      const connected = await this.ensureConnected()
+      if (!connected.ok) return connected
+
+      const payload = settings ? { name, settings } : { name }
+      const res = await this.emitAck<RoomSessionAck>('room:create', payload)
+      if (!this.disposed && seq === this.sessionSeq) {
+        this.applySessionAck(res)
+      }
+      return res
+    } finally {
+      this.manualSessionActionInFlight = false
+    }
+  }
+
+  async joinRoom(code: string, name: string): Promise<AckResult<RoomSessionAck>> {
+    const seq = ++this.sessionSeq
+    this.manualSessionActionInFlight = true
+    try {
+      const connected = await this.ensureConnected()
+      if (!connected.ok) return connected
+
+      const res = await this.emitAck<RoomSessionAck>('room:join', { code, name })
+      if (!this.disposed && seq === this.sessionSeq) {
+        this.applySessionAck(res)
+      }
+      return res
+    } finally {
+      this.manualSessionActionInFlight = false
+    }
+  }
+
+  async reconnect(session?: StoredSession): Promise<AckResult<RoomSessionAck>> {
+    const target = session ?? this.activeOrStoredSession()
+    if (!target) {
+      const err: AckResult<RoomSessionAck> = {
+        ok: false,
+        code: 'INVALID_RECONNECT',
+        message: 'No saved session to reconnect to',
+      }
+      this.updateSnapshot({ lastError: { code: err.code, message: err.message } })
+      return err
+    }
+
+    const seq = ++this.sessionSeq
+    this.manualSessionActionInFlight = true
+    try {
+      const connected = await this.ensureConnected()
+      if (!connected.ok) return connected
+
+      const res = await this.emitAck<RoomSessionAck>('room:reconnect', target)
+      if (this.disposed || seq !== this.sessionSeq) {
+        return res
+      }
+      if (res.ok) {
+        this.applySessionAck(res)
+      } else {
+        if (res.code === 'ROOM_NOT_FOUND' || res.code === 'INVALID_RECONNECT') {
+          this.clearSessionState()
+        }
+        this.updateSnapshot({ lastError: { code: res.code, message: res.message } })
+      }
+      return res
+    } finally {
+      this.manualSessionActionInFlight = false
+    }
+  }
+
+  async leaveRoom(): Promise<AckResult> {
+    const seq = ++this.sessionSeq
+    if (!this.socket.connected) {
+      this.clearSessionState()
+      return { ok: true }
+    }
+    const res = await this.emitAck('room:leave')
+    if (!this.disposed && seq === this.sessionSeq) {
+      this.clearSessionState()
+      if (!res.ok && res.code !== 'NOT_IN_ROOM') {
+        this.updateSnapshot({ lastError: { code: res.code, message: res.message } })
+      }
+    }
+    return res
+  }
+
+  async updateSettings(settings: Partial<MatchSettings>): Promise<AckResult<RoomStateAck>> {
+    const res = await this.emitAck<RoomStateAck>('room:updateSettings', { settings })
+    this.applyRoomAck(res)
+    return res
+  }
+
+  async setReady(ready: boolean): Promise<AckResult<RoomStateAck>> {
+    const res = await this.emitAck<RoomStateAck>('player:setReady', { ready })
+    this.applyRoomAck(res)
+    return res
+  }
+
+  async setModelReady(modelReady: boolean): Promise<AckResult<RoomStateAck>> {
+    const res = await this.emitAck<RoomStateAck>('player:setModelReady', { modelReady })
+    this.applyRoomAck(res)
+    return res
+  }
+
+  async startMatch(): Promise<AckResult<RoomStateAck>> {
+    const res = await this.emitAck<RoomStateAck>('match:start')
+    this.applyRoomAck(res)
+    return res
+  }
+
+  async selectWord(categoryId: number, round?: number): Promise<AckResult<WordSelectAck>> {
+    const activeRound = round ?? this.snapshot.room?.round ?? 0
+    const res = await this.emitAck<WordSelectAck>('word:select', {
+      round: activeRound,
+      categoryId,
+    })
+    if (res.ok) {
+      const prevPrivate = this.snapshot.privateState
+      if (prevPrivate && prevPrivate.round === res.round) {
+        this.updateSnapshot({
+          privateState: { ...prevPrivate, selectedWord: res.selectedWord },
+          lastError: null,
+        })
+      } else {
+        this.updateSnapshot({ lastError: null })
+      }
+    } else {
+      this.updateSnapshot({ lastError: { code: res.code, message: res.message } })
+    }
+    return res
+  }
+
+  async submitGuess(
+    payload: GuessSubmitPayload,
+    options?: { suppressRaceError?: boolean }
+  ): Promise<AckResult<GuessSubmitAck>> {
+    const res = await this.emitAck<GuessSubmitAck>('guess:submit', payload)
+    if (res.ok) {
+      this.updateSnapshot({ lastError: null })
+    } else {
+      const benignRace =
+        options?.suppressRaceError &&
+        (res.code === 'INVALID_PHASE' ||
+          res.code === 'ALREADY_SOLVED' ||
+          res.code === 'STALE_ROUND' ||
+          res.code === 'STALE_TICK')
+      if (!benignRace) {
+        this.updateSnapshot({ lastError: { code: res.code, message: res.message } })
+      }
+    }
+    return res
+  }
+
+  async rematch(): Promise<AckResult<RoomStateAck>> {
+    const res = await this.emitAck<RoomStateAck>('match:rematch')
+    this.applyRoomAck(res)
+    return res
+  }
+
+  dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    this.stopSyncTimer()
+    for (const abort of Array.from(this.pendingAborts)) {
+      abort()
+    }
+    this.pendingAborts.clear()
+    this.socket.removeAllListeners()
+    this.socket.disconnect()
+    this.socket.close()
+    this.listeners.clear()
+  }
+
+  private bindSocketListeners(): void {
+    this.socket.on('connect', () => {
+      if (this.disposed) return
+      this.updateSnapshot({ connection: 'connected' })
+      void this.runConnectSync()
+      this.startSyncTimer()
+
+      const pendingSession = this.activeOrStoredSession()
+      if (
+        this.autoReconnectSession &&
+        pendingSession &&
+        !this.reconnectInFlight &&
+        !this.manualSessionActionInFlight
+      ) {
+        this.reconnectInFlight = true
+        void this.reconnect(pendingSession).finally(() => {
+          this.reconnectInFlight = false
+        })
+      }
+    })
+
+    this.socket.on('disconnect', () => {
+      this.stopSyncTimer()
+      if (this.disposed) return
+      this.updateSnapshot({ connection: 'reconnecting' })
+    })
+
+    this.socket.on('connect_error', () => {
+      if (this.disposed) return
+      this.updateSnapshot({ connection: 'reconnecting' })
+    })
+
+    this.socket.on('config', config => {
+      if (this.disposed) return
+      this.updateSnapshot({ config })
+    })
+
+    this.socket.on('room:state', room => {
+      if (this.disposed) return
+      const phaseChanged = room.phase !== this.snapshot.room?.phase
+      const clearSolved = room.phase === 'LOBBY' || room.phase === 'WORD_SELECTION'
+      this.updateSnapshot({
+        room,
+        ...(clearSolved ? { lastSolved: null } : {}),
+        ...(phaseChanged ? { lastError: null } : {}),
+      })
+    })
+
+    this.socket.on('player:private', privateState => {
+      if (this.disposed) return
+      const session: StoredSession = {
+        code: privateState.roomCode,
+        playerId: privateState.playerId,
+        reconnectToken: privateState.reconnectToken,
+      }
+      writeStoredSession(this.storage, this.storageKey, session)
+      this.updateSnapshot({
+        privateState,
+        playerId: privateState.playerId,
+        reconnectToken: privateState.reconnectToken,
+        storedSession: session,
+      })
+    })
+
+    this.socket.on('round:playerSolved', event => {
+      if (this.disposed) return
+      this.updateSnapshot({ lastSolved: event })
+    })
+
+    this.socket.on('room:closed', () => {
+      if (this.disposed) return
+      this.sessionSeq++
+      this.clearSessionState()
+    })
+  }
+
+  private async runConnectSync(): Promise<void> {
+    if (this.disposed || !this.socket.connected) return
+    const next = await this.clockSync.syncBurst(
+      async clientSentAt => {
+        if (this.disposed || !this.socket.connected) return { ok: false }
+        const res = await this.emitAck<ClockSyncAck>('clock:sync', { clientSentAt })
+        if (!res.ok) return { ok: false }
+        return { ok: true, serverTime: res.serverTime, clientSentAt: res.clientSentAt }
+      },
+      this.syncBurstCount,
+      this.syncBurstSpacingMs
+    )
+    if (!this.disposed) {
+      this.updateSnapshot({ clock: next })
+    }
+  }
+
+  private startSyncTimer(): void {
+    this.stopSyncTimer()
+    if (this.syncIntervalMs <= 0) return
+    this.syncTimer = setInterval(() => {
+      void this.syncClock()
+    }, this.syncIntervalMs)
+    if (typeof this.syncTimer === 'object' && this.syncTimer !== null && 'unref' in this.syncTimer) {
+      ;(this.syncTimer as { unref?: () => void }).unref?.()
+    }
+  }
+
+  private stopSyncTimer(): void {
+    if (this.syncTimer !== null) {
+      clearInterval(this.syncTimer)
+      this.syncTimer = null
+    }
+  }
+
+  private async ensureConnected(): Promise<AckResult> {
+    if (this.socket.connected) return { ok: true }
+    try {
+      await this.connect()
+      return { ok: true }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to connect to server'
+      this.updateSnapshot({ lastError: { code: 'NOT_IN_ROOM', message } })
+      return { ok: false, code: 'NOT_IN_ROOM', message }
+    }
+  }
+
+  private emitAck<T extends object = object>(
+    event: keyof ClientToServerEvents,
+    ...args: unknown[]
+  ): Promise<AckResult<T>> {
+    if (this.disposed || !this.socket.connected) {
+      return Promise.resolve({
+        ok: false,
+        code: 'NOT_IN_ROOM',
+        message: 'Socket is not connected',
+      })
+    }
+
+    return new Promise(resolve => {
+      let settled = false
+      const cleanup = () => {
+        clearTimeout(timer)
+        this.pendingAborts.delete(abort)
+      }
+      const abort = () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve({
+          ok: false,
+          code: 'NOT_IN_ROOM',
+          message: 'RoomStore has been disposed',
+        })
+      }
+      const timer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve({
+          ok: false,
+          code: 'NOT_IN_ROOM',
+          message: `Timed out waiting for ${String(event)}`,
+        })
+      }, this.ackTimeoutMs)
+
+      this.pendingAborts.add(abort)
+      ;(this.socket.emit as (...a: unknown[]) => void)(event, ...args, (res: AckResult<T>) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve(res)
+      })
+    })
+  }
+
+  private applySessionAck(res: AckResult<RoomSessionAck>): void {
+    if (res.ok) {
+      const session: StoredSession = {
+        code: res.room.code,
+        playerId: res.playerId,
+        reconnectToken: res.reconnectToken,
+      }
+      writeStoredSession(this.storage, this.storageKey, session)
+      this.updateSnapshot({
+        room: res.room,
+        playerId: res.playerId,
+        reconnectToken: res.reconnectToken,
+        storedSession: session,
+        lastError: null,
+      })
+    } else {
+      this.updateSnapshot({ lastError: { code: res.code, message: res.message } })
+    }
+  }
+
+  private applyRoomAck(res: AckResult<RoomStateAck>): void {
+    if (res.ok) {
+      this.updateSnapshot({ room: res.room, lastError: null })
+    } else {
+      this.updateSnapshot({ lastError: { code: res.code, message: res.message } })
+    }
+  }
+
+  private activeOrStoredSession(): StoredSession | null {
+    if (this.snapshot.room && this.snapshot.playerId && this.snapshot.reconnectToken) {
+      return {
+        code: this.snapshot.room.code,
+        playerId: this.snapshot.playerId,
+        reconnectToken: this.snapshot.reconnectToken,
+      }
+    }
+    return this.snapshot.storedSession
+  }
+
+  private clearSessionState(): void {
+    writeStoredSession(this.storage, this.storageKey, null)
+    this.updateSnapshot({
+      room: null,
+      privateState: null,
+      playerId: null,
+      reconnectToken: null,
+      storedSession: null,
+      lastSolved: null,
+    })
+  }
+
+  private updateSnapshot(patch: Partial<RoomStoreSnapshot>): void {
+    this.snapshot = { ...this.snapshot, ...patch }
+    for (const listener of this.listeners) {
+      listener()
+    }
+  }
+}
