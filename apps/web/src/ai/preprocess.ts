@@ -1,0 +1,181 @@
+export const MODEL_INPUT_SIZE = 28
+export const MODEL_PIXEL_COUNT = MODEL_INPUT_SIZE * MODEL_INPUT_SIZE
+
+export type PreprocessMode = 'bbox' | 'full'
+
+export type RasterSource = {
+  readonly width: number
+  readonly height: number
+  readonly data: Uint8ClampedArray
+}
+
+export type PreprocessOptions = {
+  mode?: PreprocessMode
+  /** Minimum bounding-box side in source pixels so tiny dots do not explode to fill 28x28. */
+  minBboxSize?: number
+  /** Padding ratio applied on each side of the tight bounding box (0.15 => 15% per side). */
+  paddingRatio?: number
+}
+
+export type PreprocessedCanvas = {
+  pixels: Float32Array
+  fingerprint: string
+  mode: PreprocessMode
+  inkPixels: number
+  bbox: { minX: number; minY: number; maxX: number; maxY: number }
+}
+
+const INK_PIXEL_THRESHOLD = 0.05
+const MIN_INK_SUM = 2.0
+
+/**
+ * Computes normalized ink intensity in [0, 1] for an RGBA pixel.
+ * Works uniformly for both transparent-background canvases (Surface.tsx, alpha=0 background)
+ * and opaque white-background canvases (rgb(255,255,255) background), including colored strokes.
+ */
+export function pixelInk(r: number, g: number, b: number, a: number): number {
+  if (a === 0) return 0
+  const minChannel = r < g ? (r < b ? r : b) : (g < b ? g : b)
+  if (minChannel === 255) return 0
+  return ((255 - minChannel) * a) / 65025
+}
+
+/** Fast FNV-1a 32-bit fingerprint over the quantized 28x28 model input buffer. */
+export function fingerprintPixels(pixels: Float32Array): string {
+  let hash = 0x811c9dc5
+  for (let i = 0; i < pixels.length; i++) {
+    hash ^= Math.round(pixels[i] * 255)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0')
+}
+
+/**
+ * Preprocesses an ImageData snapshot into a [28*28] float32 buffer in [0, 1]
+ * (0 = empty background, 1 = full ink) matching DoodleNet's Quick, Draw! training input.
+ * Returns null if the canvas is blank or contains negligible noise.
+ * Never accepts or uses any target word.
+ */
+export function preprocessImageData(
+  source: RasterSource,
+  options: PreprocessOptions = {},
+): PreprocessedCanvas | null {
+  const { width, height, data } = source
+  if (width <= 0 || height <= 0 || data.length < width * height * 4) {
+    return null
+  }
+
+  let minX = width
+  let minY = height
+  let maxX = -1
+  let maxY = -1
+  let inkPixels = 0
+  let inkSum = 0
+
+  for (let y = 0; y < height; y++) {
+    const rowOffset = y * width * 4
+    for (let x = 0; x < width; x++) {
+      const idx = rowOffset + x * 4
+      const ink = pixelInk(data[idx], data[idx + 1], data[idx + 2], data[idx + 3])
+      if (ink >= INK_PIXEL_THRESHOLD) {
+        inkPixels++
+        inkSum += ink
+        if (x < minX) minX = x
+        if (x > maxX) maxX = x
+        if (y < minY) minY = y
+        if (y > maxY) maxY = y
+      }
+    }
+  }
+
+  if (inkPixels === 0 || inkSum < MIN_INK_SUM) {
+    return null
+  }
+
+  const mode: PreprocessMode = options.mode ?? 'bbox'
+  let cropX: number
+  let cropY: number
+  let cropW: number
+  let cropH: number
+
+  if (mode === 'full') {
+    cropX = 0
+    cropY = 0
+    cropW = width
+    cropH = height
+  } else {
+    const bw = maxX - minX + 1
+    const bh = maxY - minY + 1
+    const floor = Math.min(options.minBboxSize ?? 28, Math.min(width, height))
+    // Quick, Draw! numpy_bitmap uses total_padding=48 on 256 (~12% per side).
+    const paddingRatio = options.paddingRatio ?? 0.12
+    const baseSide = Math.max(bw, bh, floor)
+    const side = baseSide * (1 + 2 * paddingRatio)
+    const cx = (minX + maxX + 1) / 2
+    const cy = (minY + maxY + 1) / 2
+    cropX = cx - side / 2
+    cropY = cy - side / 2
+    cropW = side
+    cropH = side
+  }
+
+  const pixels = new Float32Array(MODEL_PIXEL_COUNT)
+  const stepX = cropW / MODEL_INPUT_SIZE
+  const stepY = cropH / MODEL_INPUT_SIZE
+  const cellArea = stepX * stepY
+  let maxVal = 0
+
+  // Exact fractional area-average resampling from source window to 28x28.
+  for (let oy = 0; oy < MODEL_INPUT_SIZE; oy++) {
+    const sy0 = cropY + oy * stepY
+    const sy1 = sy0 + stepY
+    const yStart = Math.max(0, Math.floor(sy0))
+    const yEnd = Math.min(height, Math.ceil(sy1))
+
+    for (let ox = 0; ox < MODEL_INPUT_SIZE; ox++) {
+      const sx0 = cropX + ox * stepX
+      const sx1 = sx0 + stepX
+      const xStart = Math.max(0, Math.floor(sx0))
+      const xEnd = Math.min(width, Math.ceil(sx1))
+
+      if (xStart >= xEnd || yStart >= yEnd) continue
+
+      let weightedInk = 0
+      for (let sy = yStart; sy < yEnd; sy++) {
+        const wy = Math.min(sy + 1, sy1) - Math.max(sy, sy0)
+        const rowOffset = sy * width * 4
+        for (let sx = xStart; sx < xEnd; sx++) {
+          const idx = rowOffset + sx * 4
+          const ink = pixelInk(data[idx], data[idx + 1], data[idx + 2], data[idx + 3])
+          if (ink === 0) continue
+          const wx = Math.min(sx + 1, sx1) - Math.max(sx, sx0)
+          weightedInk += ink * wx * wy
+        }
+      }
+
+      const avg = weightedInk / cellArea
+      pixels[oy * MODEL_INPUT_SIZE + ox] = avg
+      if (avg > maxVal) maxVal = avg
+    }
+  }
+
+  // Restore Quick, Draw! stroke density when downsampling thin canvas strokes (e.g. 10px lineWidth on 512px) to 28x28.
+  const avgStep = (stepX + stepY) / 2
+  const scaleGain = Math.min(Math.max(1, avgStep / 6), 3)
+  const peakGain = maxVal > 0 && maxVal < 0.999 ? Math.min(1 / maxVal, 3) : 1
+  const gain = Math.min(Math.max(scaleGain, peakGain), 3)
+  if (gain > 1.001) {
+    for (let i = 0; i < pixels.length; i++) {
+      const v = pixels[i] * gain
+      pixels[i] = v > 1 ? 1 : v
+    }
+  }
+
+  return {
+    pixels,
+    fingerprint: fingerprintPixels(pixels),
+    mode,
+    inkPixels,
+    bbox: { minX, minY, maxX, maxY },
+  }
+}

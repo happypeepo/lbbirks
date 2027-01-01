@@ -1,0 +1,448 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import * as tf from '@tensorflow/tfjs-core'
+import { categories } from '../packages/shared/game.ts'
+import {
+  MODEL_PIXEL_COUNT,
+  preprocessImageData,
+  type RasterSource,
+} from '../apps/web/src/ai/preprocess.ts'
+import {
+  DoodleNetRuntime,
+  type ClassificationResult,
+} from '../apps/web/src/ai/model.ts'
+import {
+  InferenceScheduler,
+  type DisplayedGuess,
+  type SchedulerClock,
+} from '../apps/web/src/ai/scheduler.ts'
+
+const ROOT = resolve(import.meta.dirname, '..')
+const MODEL_DIR = join(ROOT, 'apps', 'web', 'public', 'models', 'doodlenet')
+
+function createRaster(
+  width: number,
+  height: number,
+  bg: readonly [number, number, number, number] = [0, 0, 0, 0],
+): RasterSource {
+  const data = new Uint8ClampedArray(width * height * 4)
+  for (let i = 0; i < data.length; i += 4) {
+    data[i] = bg[0]
+    data[i + 1] = bg[1]
+    data[i + 2] = bg[2]
+    data[i + 3] = bg[3]
+  }
+  return { width, height, data }
+}
+
+function drawDisc(
+  raster: RasterSource,
+  cx: number,
+  cy: number,
+  radius: number,
+  rgba: readonly [number, number, number, number] = [0, 0, 0, 255],
+): void {
+  const r2 = radius * radius
+  const x0 = Math.max(0, Math.floor(cx - radius))
+  const x1 = Math.min(raster.width - 1, Math.ceil(cx + radius))
+  const y0 = Math.max(0, Math.floor(cy - radius))
+  const y1 = Math.min(raster.height - 1, Math.ceil(cy + radius))
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const dx = x - cx
+      const dy = y - cy
+      if (dx * dx + dy * dy <= r2) {
+        const idx = (y * raster.width + x) * 4
+        raster.data[idx] = rgba[0]
+        raster.data[idx + 1] = rgba[1]
+        raster.data[idx + 2] = rgba[2]
+        raster.data[idx + 3] = rgba[3]
+      }
+    }
+  }
+}
+
+function drawSegment(
+  raster: RasterSource,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  radius: number,
+  rgba: readonly [number, number, number, number] = [0, 0, 0, 255],
+): void {
+  const steps = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0)))
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps
+    drawDisc(raster, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, radius, rgba)
+  }
+}
+
+function drawSun(
+  raster: RasterSource,
+  cx: number,
+  cy: number,
+  radius: number,
+  strokeRadius: number,
+  rgba: readonly [number, number, number, number] = [0, 0, 0, 255],
+): void {
+  const circleSteps = 72
+  for (let i = 0; i < circleSteps; i++) {
+    const a0 = (i / circleSteps) * Math.PI * 2
+    const a1 = ((i + 1) / circleSteps) * Math.PI * 2
+    drawSegment(
+      raster,
+      cx + Math.cos(a0) * radius,
+      cy + Math.sin(a0) * radius,
+      cx + Math.cos(a1) * radius,
+      cy + Math.sin(a1) * radius,
+      strokeRadius,
+      rgba,
+    )
+  }
+  const rays = 8
+  for (let i = 0; i < rays; i++) {
+    const a = (i / rays) * Math.PI * 2
+    drawSegment(
+      raster,
+      cx + Math.cos(a) * (radius * 1.35),
+      cy + Math.sin(a) * (radius * 1.35),
+      cx + Math.cos(a) * (radius * 2.1),
+      cy + Math.sin(a) * (radius * 2.1),
+      strokeRadius,
+      rgba,
+    )
+  }
+}
+
+function createDiskModelIOHandler(dir: string): tf.io.IOHandler {
+  return {
+    load: async () => {
+      const json = JSON.parse(readFileSync(join(dir, 'model.json'), 'utf8'))
+      const manifest = json.weightsManifest[0]
+      const buffers = manifest.paths.map((p: string) => readFileSync(join(dir, p)))
+      const combined = Buffer.concat(buffers)
+      const weightData = combined.buffer.slice(
+        combined.byteOffset,
+        combined.byteOffset + combined.byteLength,
+      )
+      return {
+        modelTopology: json.modelTopology,
+        format: json.format,
+        generatedBy: json.generatedBy,
+        convertedBy: json.convertedBy,
+        weightSpecs: manifest.weights,
+        weightData,
+      }
+    },
+  }
+}
+
+test('bundled DoodleNet artifacts match verified SHA-256 digests and 345-class vocabulary', () => {
+  const expected: Record<string, string> = {
+    'model.json': 'b652eae4c567f2fff69c37b2f365f8622ad2712d88d32c7ac9187700266c0e46',
+    'group1-shard1of1.bin': '91111f7bb89a7c41983e75d53f33c26b997d77d08a5c2801cbf51f07c443df83',
+    'class_names.txt': '1bd82a29940199b411bf0ea54f3a1ee894c9f97bcffc674a369f037a770cbf5c',
+  }
+  for (const [file, digest] of Object.entries(expected)) {
+    const actual = createHash('sha256').update(readFileSync(join(MODEL_DIR, file))).digest('hex')
+    assert.equal(actual, digest, `SHA-256 mismatch for ${file}`)
+  }
+
+  const modelLabels = readFileSync(join(MODEL_DIR, 'class_names.txt'), 'utf8')
+    .trimEnd()
+    .split('\n')
+    .map(label => label.replaceAll('_', ' '))
+
+  assert.equal(modelLabels.length, 345)
+  assert.deepEqual(modelLabels, [...categories])
+})
+
+test('preprocessImageData handles blank, transparent, opaque white, colored ink, and bbox vs full', () => {
+  // Blank transparent & blank opaque white canvases return null
+  assert.equal(preprocessImageData(createRaster(128, 128, [0, 0, 0, 0])), null)
+  assert.equal(preprocessImageData(createRaster(128, 128, [255, 255, 255, 255])), null)
+
+  // Single stray pixel is ignored as noise
+  const speck = createRaster(128, 128, [0, 0, 0, 0])
+  speck.data[0] = 0
+  speck.data[3] = 255
+  assert.equal(preprocessImageData(speck), null)
+
+  // Transparent canvas (Surface.tsx style) with black stroke
+  const transparent = createRaster(256, 256, [0, 0, 0, 0])
+  drawSegment(transparent, 40, 128, 216, 128, 6, [0, 0, 0, 255])
+  const tOut = preprocessImageData(transparent)
+  assert.ok(tOut)
+  assert.equal(tOut.pixels.length, MODEL_PIXEL_COUNT)
+  for (const v of tOut.pixels) {
+    assert.ok(Number.isFinite(v) && v >= 0 && v <= 1)
+  }
+  assert.ok(tOut.pixels.some(v => v > 0.9))
+
+  // Opaque white canvas with black stroke produces identical output to transparent canvas
+  const opaque = createRaster(256, 256, [255, 255, 255, 255])
+  drawSegment(opaque, 40, 128, 216, 128, 6, [0, 0, 0, 255])
+  const oOut = preprocessImageData(opaque)
+  assert.ok(oOut)
+  assert.equal(oOut.fingerprint, tOut.fingerprint)
+
+  // Colored strokes (red on white, blue on transparent) produce strong ink intensity
+  const coloredWhite = createRaster(256, 256, [255, 255, 255, 255])
+  drawSegment(coloredWhite, 40, 128, 216, 128, 6, [255, 0, 0, 255])
+  const cwOut = preprocessImageData(coloredWhite)
+  assert.ok(cwOut)
+  assert.equal(cwOut.fingerprint, tOut.fingerprint)
+
+  const coloredTrans = createRaster(256, 256, [0, 0, 0, 0])
+  drawSegment(coloredTrans, 40, 128, 216, 128, 6, [20, 90, 255, 255])
+  const ctOut = preprocessImageData(coloredTrans)
+  assert.ok(ctOut)
+  assert.ok(ctOut.pixels.some(v => v > 0.9))
+
+  // Small drawing in top-left corner: bbox centers it while full keeps it squashed in corner
+  const corner = createRaster(512, 512, [0, 0, 0, 0])
+  drawSun(corner, 64, 64, 24, 4, [0, 0, 0, 255])
+  const bboxOut = preprocessImageData(corner, { mode: 'bbox' })
+  const fullOut = preprocessImageData(corner, { mode: 'full' })
+  assert.ok(bboxOut && fullOut)
+
+  const bboxNonZero = bboxOut.pixels.filter(v => v > 0.05).length
+  const fullNonZero = fullOut.pixels.filter(v => v > 0.05).length
+  assert.ok(
+    bboxNonZero > fullNonZero * 2,
+    `Expected bbox (${bboxNonZero}) to have >2x active pixels vs full (${fullNonZero})`,
+  )
+  // Center of 28x28 should have ink around it in bbox mode, whereas bottom-right is empty in full mode
+  let fullRightHalfSum = 0
+  let bboxRightHalfSum = 0
+  for (let y = 0; y < 28; y++) {
+    for (let x = 14; x < 28; x++) {
+      fullRightHalfSum += fullOut.pixels[y * 28 + x]
+      bboxRightHalfSum += bboxOut.pixels[y * 28 + x]
+    }
+  }
+  assert.equal(fullRightHalfSum, 0)
+  assert.ok(bboxRightHalfSum > 5)
+})
+
+test('real DoodleNet TF.js model classifies drawings with valid softmax and zero tensor leaks over 120 runs', async () => {
+  const runtime = new DoodleNetRuntime({
+    modelSource: createDiskModelIOHandler(MODEL_DIR),
+    preferredBackends: ['cpu'],
+    cacheKey: null,
+  })
+
+  try {
+    const snap = await runtime.load()
+    assert.equal(snap.status, 'ready')
+    assert.equal(snap.backend, 'cpu')
+    assert.ok(snap.loadMs !== null && snap.loadMs >= 0)
+    assert.ok(snap.warmupMs !== null && snap.warmupMs >= 0)
+
+    // Draw a small sun in the corner of a 512x512 Surface-like transparent canvas
+    const sunCanvas = createRaster(512, 512, [0, 0, 0, 0])
+    drawSun(sunCanvas, 110, 110, 40, 5, [0, 0, 0, 255])
+    const preBbox = preprocessImageData(sunCanvas, { mode: 'bbox' })
+    assert.ok(preBbox)
+
+    const baselineTensors = tf.memory().numTensors
+    const first = await runtime.classify(preBbox.pixels)
+
+    assert.equal(first.scores.length, 345)
+    let sum = 0
+    for (const p of first.scores) {
+      assert.ok(Number.isFinite(p) && p >= 0 && p <= 1)
+      sum += p
+    }
+    assert.ok(Math.abs(sum - 1) < 1e-3, `Expected softmax sum ~1.0, got ${sum}`)
+    assert.equal(first.top5.length, 5)
+    assert.equal(
+      first.top5[0].label,
+      'sun',
+      `Expected "sun" as top-1 for bbox-cropped corner sun, got: ${first.top5.map(p => `${p.label}(${p.confidence.toFixed(2)})`).join(', ')}`,
+    )
+    assert.ok(first.top5[0].confidence >= 0.7, `Expected >=70% confidence for sun, got ${first.top5[0].confidence}`)
+
+    // Also verify a large Surface.tsx-scale (512x512, lineWidth=10) sun recognizes at >=70%
+    const largeSun = createRaster(512, 512, [0, 0, 0, 0])
+    drawSun(largeSun, 256, 256, 80, 5, [0, 0, 0, 255])
+    const preLarge = preprocessImageData(largeSun, { mode: 'bbox' })
+    assert.ok(preLarge)
+    const largeRes = await runtime.classify(preLarge.pixels)
+    assert.equal(largeRes.top5[0].label, 'sun')
+    assert.ok(largeRes.top5[0].confidence >= 0.7, `Expected >=70% for large sun, got ${largeRes.top5[0].confidence}`)
+
+    // Run 120 inferences (a full 60-second round) and verify zero tensor leaks
+    for (let i = 0; i < 120; i++) {
+      const res = await runtime.classify(preBbox.pixels)
+      assert.equal(res.tensorCount, baselineTensors)
+    }
+    assert.equal(tf.memory().numTensors, baselineTensors)
+  } finally {
+    runtime.dispose()
+  }
+})
+
+function createManualClock(): {
+  clock: SchedulerClock
+  tickCount: () => number
+  hasActiveTimer: () => boolean
+} {
+  let cb: (() => void) | null = null
+  let ticks = 0
+  return {
+    clock: {
+      setInterval: fn => {
+        cb = fn
+        return 1
+      },
+      clearInterval: () => {
+        cb = null
+      },
+      yieldToMain: undefined,
+    },
+    tickCount: () => {
+      if (cb) {
+        ticks++
+        cb()
+      }
+      return ticks
+    },
+    hasActiveTimer: () => cb !== null,
+  }
+}
+
+function makeScores(id: number, confidence: number): ClassificationResult {
+  const scores = new Float32Array(345)
+  scores[id] = confidence
+  return {
+    scores,
+    latencyMs: 3.5,
+    tensorCount: 16,
+    top5: [{ id, label: categories[id], confidence }],
+  }
+}
+
+test('InferenceScheduler handles threshold drop, unchanged skip, blank reset, duplicate suppression, stale discard, and in-flight guard', async () => {
+  let activeRaster = createRaster(64, 64, [0, 0, 0, 0])
+  let classifyCalls = 0
+  let activeInFlight = 0
+  let maxConcurrent = 0
+  let nextResult: () => Promise<ClassificationResult> = async () => makeScores(6, 0.42)
+  const emitted: DisplayedGuess[] = []
+  const manual = createManualClock()
+
+  const scheduler = new InferenceScheduler({
+    getSnapshot: () => activeRaster,
+    classify: async () => {
+      classifyCalls++
+      activeInFlight++
+      maxConcurrent = Math.max(maxConcurrent, activeInFlight)
+      try {
+        return await nextResult()
+      } finally {
+        activeInFlight--
+      }
+    },
+    onGuess: g => emitted.push(g),
+    clock: manual.clock,
+  })
+
+  // 1. Blank canvas does not invoke classify
+  await scheduler.step()
+  assert.equal(classifyCalls, 0)
+  assert.equal(scheduler.getState().isBlank, true)
+
+  // 2. Draw ink: 0.69 does NOT qualify before tick 60, 0.70 DOES qualify
+  drawSegment(activeRaster, 10, 32, 54, 32, 4)
+  nextResult = async () => makeScores(6, 0.69) // sun @ 69%
+  await scheduler.step() // tick 2
+  assert.equal(classifyCalls, 1)
+  assert.equal(scheduler.getState().qualifyingGuess, null)
+  assert.equal(emitted.length, 0)
+
+  // 3. Unchanged canvas skips redundant classify call
+  await scheduler.step() // tick 3
+  assert.equal(classifyCalls, 1)
+  assert.equal(scheduler.getState().skippedCount, 1)
+
+  // 4. Advance to tick 59 with unchanged canvas (still below 70% threshold, still 1 classify call!)
+  for (let t = 4; t <= 59; t++) {
+    await scheduler.step()
+  }
+  assert.equal(scheduler.getState().tick, 59)
+  assert.equal(classifyCalls, 1)
+  assert.equal(scheduler.getState().qualifyingGuess, null)
+
+  // 5. Tick 60 drops threshold to 35% -> cached 0.69 score immediately qualifies WITHOUT re-running model!
+  await scheduler.step() // tick 60
+  assert.equal(classifyCalls, 1)
+  assert.equal(scheduler.getState().currentThreshold, 0.35)
+  assert.equal(scheduler.getState().displayedGuess?.id, 6)
+  assert.equal(emitted.length, 1)
+
+  // 6. Tick 61 with unchanged canvas suppresses consecutive duplicate display
+  await scheduler.step() // tick 61
+  assert.equal(scheduler.getState().suppressedDuplicate, true)
+  assert.equal(emitted.length, 1)
+
+  // 7. Boundary check at tick >= 60: 0.34 fails, 0.35 passes
+  drawSegment(activeRaster, 10, 14, 54, 14, 4) // change canvas
+  nextResult = async () => makeScores(12, 0.34) // apple @ 34%
+  await scheduler.step() // tick 62
+  assert.equal(classifyCalls, 2)
+  assert.equal(scheduler.getState().qualifyingGuess, null)
+  assert.equal(emitted.length, 1)
+
+  drawSegment(activeRaster, 10, 50, 54, 50, 4) // change canvas again
+  nextResult = async () => makeScores(12, 0.35) // apple @ 35%
+  await scheduler.step() // tick 63
+  assert.equal(classifyCalls, 3)
+  assert.equal(scheduler.getState().displayedGuess?.id, 12)
+  assert.equal(emitted.length, 2)
+
+  // 8. Blank canvas clears cached guess
+  activeRaster = createRaster(64, 64, [0, 0, 0, 0])
+  await scheduler.step() // tick 64
+  assert.equal(scheduler.getState().isBlank, true)
+  assert.equal(scheduler.getState().displayedGuess, null)
+
+  // 9. Reset to tick 1 and verify exact 0.70 boundary before tick 60
+  scheduler.reset()
+  drawSegment(activeRaster, 12, 12, 52, 52, 4)
+  nextResult = async () => makeScores(140, 0.70) // circle @ 70%
+  await scheduler.step() // tick 1
+  assert.equal(scheduler.getState().displayedGuess?.id, 140)
+  assert.equal(emitted.length, 3)
+
+  // 10. Max 1 in-flight inference + stale result discarded after clear()
+  let resolveSlow!: (v: ClassificationResult) => void
+  nextResult = () =>
+    new Promise<ClassificationResult>(resolve => {
+      resolveSlow = resolve
+    })
+  drawSegment(activeRaster, 52, 12, 12, 52, 4) // change canvas
+
+  const pendingStep = scheduler.step() // starts slow classify
+  assert.equal(scheduler.getState().inFlight, true)
+  const callsBeforeOverlap = classifyCalls
+
+  // Firing another step while in-flight must NOT start a second concurrent classify
+  drawSegment(activeRaster, 20, 10, 20, 54, 4)
+  await scheduler.step()
+  assert.equal(classifyCalls, callsBeforeOverlap)
+  assert.equal(maxConcurrent, 1)
+
+  // Clear mid-flight -> resolving slow promise must be discarded as stale!
+  scheduler.clear()
+  resolveSlow(makeScores(211, 0.99)) // star @ 99% (stale)
+  await pendingStep
+
+  assert.equal(scheduler.getState().discardedCount, 1)
+  assert.equal(scheduler.getState().displayedGuess, null)
+  assert.equal(emitted.length, 3)
+})
