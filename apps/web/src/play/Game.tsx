@@ -74,8 +74,8 @@ export function Game() {
     setPractice({ screen: 'draw', target, startedAt: performance.now() })
   }
   function finishPractice() {
-    const bitmap = drawingRef.current?.snapshot()
-    if (solo && bitmap) setPractice({ screen: 'result', target: solo.target, image: saveSketch(bitmap), matched })
+    const strokes = drawingRef.current?.strokes()
+    if (solo && strokes) setPractice({ screen: 'result', target: solo.target, image: saveSketch(strokes), matched })
   }
 
   const invited = new URLSearchParams(location.search).get('room')?.trim().toUpperCase() ?? ''
@@ -386,10 +386,15 @@ export function Game() {
             <div className="board" hidden={watching} {...stroke.handlers}>
               <Surface
                 ref={drawingRef}
-                disabled={!canDraw || stroke.locked}
+                disabled={!canDraw}
+                locked={stroke.locked}
                 // A new word also starts a new history, or Undo would bring back the last drawing.
                 roundId={solo ? solo.startedAt : `${game.round}:${game.selectedWord?.id}`}
                 undoable={game.mode !== 'one_stroke'}
+                onClear={() => {
+                  ai.clearCanvas()
+                  stroke.reset()
+                }}
               />
               {stroke.locked && (
                 <div className="lock" data-testid="board-lock" role="status">
@@ -399,16 +404,11 @@ export function Game() {
             </div>
             <div className="side" hidden={watching}>
               <div className="row">
-                <button
-                  className="key"
-                  disabled={!canDraw}
-                  onClick={() => {
-                    ai.clearCanvas()
-                    stroke.reset()
-                  }}
-                >
-                  Clear
-                </button>
+                <p className="tally">
+                  {solo ? (matched ? 'The AI got it!' : ai.status === 'ready' ? 'Solo practice' : 'Loading AI…') : game.mode === 'time_attack'
+                    ? `${game.solvedCount} solved · ${points(game.myPlayer?.score ?? 0)}`
+                    : `${roundLabel} · ${room.players.filter(p => p.solved).length} of ${game.aliveCount} done`}
+                </p>
                 {solo && <button className="key green" onClick={finishPractice}>Finish sketch</button>}
                 {game.mode === 'time_attack' && (
                   <button
@@ -420,11 +420,6 @@ export function Game() {
                   </button>
                 )}
               </div>
-              <p className="tally">
-                {solo ? (matched ? 'The AI got it!' : ai.status === 'ready' ? 'Solo practice' : 'Loading AI…') : game.mode === 'time_attack'
-                  ? `${game.solvedCount} solved · ${points(game.myPlayer?.score ?? 0)}`
-                  : `${roundLabel} · ${room.players.filter(p => p.solved).length} of ${game.aliveCount} done`}
-              </p>
               <AiGuessChat entries={ai.chatLog} title="AI guesses" emptyHint="Start drawing. The AI guesses twice a second." />
               <p className="unseen" role="status">{ai.displayedGuess ? `AI guesses ${ai.displayedGuess.label}` : ''}</p>
             </div>

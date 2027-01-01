@@ -1,4 +1,6 @@
 import { categories, offers, type Choice, type Offers } from '../../../../packages/shared/game.ts'
+import type { DrawingStroke } from '../../../../packages/shared/strokes.ts'
+import { inkContext, paintStrokes } from '../canvas/paint.ts'
 
 export type Practice =
   | { screen: 'choose'; choices: Offers }
@@ -11,15 +13,13 @@ export function deal(): Practice {
   return { screen: 'choose', choices: offers([pick(), pick(), pick()]) }
 }
 
-// Composite onto a copy. DoodleNet needs transparent blank pixels in the live canvas.
-export function saveSketch(bitmap: ImageData) {
+export function saveSketch(strokes: readonly DrawingStroke[]) {
   const canvas = document.createElement('canvas')
-  canvas.width = bitmap.width
-  canvas.height = bitmap.height
-  const ctx = canvas.getContext('2d')!
-  ctx.putImageData(bitmap, 0, 0)
+  canvas.width = canvas.height = 512
+  const ctx = inkContext(canvas)
+  paintStrokes(ctx, strokes)
   ctx.globalCompositeOperation = 'destination-over'
   ctx.fillStyle = 'white'
-  ctx.fillRect(0, 0, bitmap.width, bitmap.height)
+  ctx.fillRect(0, 0, 512, 512)
   return canvas.toDataURL()
 }

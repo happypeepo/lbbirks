@@ -133,15 +133,26 @@
 }
 
 .cm-surface-wrap {
-  position: relative;
-  display: flex;
-  justify-content: center;
-  max-width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  gap: 0.5rem;
+  width: 100%;
+}
+
+/* The lock covers the paper only: Clear, in the toolbar, is the way out. */
+.cm-surface-wrap .drawing-surface {
+  display: contents;
+}
+
+.cm-surface-wrap canvas,
+.cm-stroke-lock {
+  grid-area: 1 / 1;
 }
 
 .cm-stroke-lock {
-  position: absolute;
-  inset: 0;
+  justify-self: stretch;
+  z-index: 1;
   display: flex;
   align-items: flex-end;
   justify-content: center;

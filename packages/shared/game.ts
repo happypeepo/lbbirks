@@ -9,6 +9,7 @@ export type Offers = readonly [Choice, Choice, Choice]
 export type Guess = { id: number; confidence: number; tick: number }
 export type Player = { id: string; name: string; score: number }
 export type Drawing = {
+  /** Pixels for the AI: lines only, all black. To show a drawing, paint its `strokes()`. */
   snapshot(): ImageData
   /** What is on the board now, oldest first, including a line still being drawn. */
   strokes(): readonly DrawingStroke[]

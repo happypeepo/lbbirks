@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Critter, Icon, Logo, type Look } from './Art'
 import { Surface } from '../canvas/Surface'
+import { saveSketch } from '../play/practice.ts'
 import { categories, type Drawing } from '../../../../packages/shared/game.ts'
 import './style.css'
 
@@ -29,17 +30,8 @@ function App() {
   }
   function start(label:string){setWord(label);go('draw')}
   function finish(){
-    const bitmap=pen.current?.snapshot()
-    if(!bitmap)return
-    const canvas=document.createElement('canvas')
-    canvas.width=bitmap.width
-    canvas.height=bitmap.height
-    const ctx=canvas.getContext('2d')!
-    ctx.putImageData(bitmap,0,0)
-    ctx.globalCompositeOperation='destination-over'
-    ctx.fillStyle='white'
-    ctx.fillRect(0,0,bitmap.width,bitmap.height)
-    setImage(canvas.toDataURL())
+    if(!pen.current)return
+    setImage(saveSketch(pen.current.strokes()))
     go('result')
   }
   function home(){setError(false);go('home')}
@@ -85,8 +77,7 @@ function App() {
       {drawing&& <section className="panel sketch">
         <div className="row"><h1>Draw {word}</h1><Countdown seconds={60} onEnd={finish}/></div>
         <Surface ref={pen}/>
-        <div className="row"><button className="key" onClick={()=>pen.current?.clear()}>Clear</button>
-        <button className="key green" onClick={finish}>Finish sketch</button></div>
+        <button className="key green" onClick={finish}>Finish sketch</button>
         <button className="link" onClick={home}>Exit practice</button>
       </section>}
       {screen==='result'&&<section className="panel">
