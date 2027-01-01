@@ -1,5 +1,6 @@
 import { test, expect, type Browser, type Locator, type Page, type TestInfo } from '@playwright/test'
 import { categories } from '../../packages/shared/game.ts'
+import { typeName } from './typeName.ts'
 
 const SHOTS = process.env.LIVE_GAME_SHOTS
 
@@ -47,12 +48,7 @@ async function startMatch(browser: Browser, info: TestInfo, mode: string, aiAgre
 }
 
 async function enterName(page: Page, name: string, button: string) {
-  const field = page.getByLabel('Player name')
-  // WebKit automation sometimes drops a fill right after the page loads.
-  await expect(async () => {
-    await field.fill(name)
-    await expect(field).toHaveValue(name, { timeout: 500 })
-  }).toPass()
+  await typeName(page, name)
   await page.getByRole('button', { name: button }).click()
   await expect(page.getByTestId('room-code')).toBeVisible()
 }
