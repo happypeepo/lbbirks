@@ -266,13 +266,13 @@ export function createApp(options: AppOptions = {}) {
 
     const chatTooSoon = tooSoon()
     socket.on('chat:send', (raw, ack) => {
-      if (chatTooSoon()) {
-        reply(ack, { ok: false, code: 'RATE_LIMITED', message: 'Sending messages too fast. Try again.' })
-        return
-      }
       const parsed = validateChatSend(raw)
       if (!parsed.ok) {
         reply(ack, { ok: false, code: 'INVALID_PAYLOAD', message: parsed.message })
+        return
+      }
+      if (chatTooSoon()) {
+        reply(ack, { ok: false, code: 'RATE_LIMITED', message: 'Sending messages too fast. Try again.' })
         return
       }
       act(ack, (engine, id) => engine.sendChat(id, parsed.value))

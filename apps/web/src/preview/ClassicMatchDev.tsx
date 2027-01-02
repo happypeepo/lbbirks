@@ -1,7 +1,15 @@
 import { useRef, useState } from 'react'
 import type { Drawing } from '../../../../packages/shared/game.ts'
-import { GAME_MODES, GAME_MODE_LABELS, MAX_PLAYERS, MIN_PLAYERS, modeRequiresAi, type GameMode } from '../../../../packages/shared/state.ts'
+import {
+  GAME_MODES,
+  GAME_MODE_LABELS,
+  MAX_PLAYERS,
+  MIN_PLAYERS,
+  modeRequiresAi,
+  type GameMode,
+} from '../../../../packages/shared/state.ts'
 import { AiGuessChat } from '../ai/index.ts'
+import { Sketch } from '../canvas/Sketch.tsx'
 import { Surface } from '../canvas/Surface.tsx'
 import {
   RoomProvider,
@@ -10,8 +18,11 @@ import {
   useLeaderboard,
   useRoom,
   useRoundTimer,
+  useShareDrawing,
+  useSkribbl,
   useWordSelection,
 } from '../networking/index.ts'
+import { SkribblChat, WordBlanks } from '../play/SkribblParts.tsx'
 import { useOneStroke } from '../play/useOneStroke.ts'
 import './classic-dev.css'
 
@@ -23,10 +34,14 @@ function ClassicMatchInner() {
   const drawingRef = useRef<Drawing>(null)
   const roomApi = useRoom()
   const game = useGameState()
+  const skribbl = useSkribbl()
   const timer = useRoundTimer()
   const selection = useWordSelection()
   const board = useLeaderboard()
-  const inference = useDrawingInference({ drawingRef })
+  const isSkribbl = game.mode === 'skribbl'
+  const needsAi = !roomApi.room || modeRequiresAi(roomApi.mode)
+  const inference = useDrawingInference({ drawingRef, enabled: needsAi })
+  useShareDrawing(drawingRef)
 
   const [name, setName] = useState('')
   const [joinCode, setJoinCode] = useState('')
@@ -105,13 +120,13 @@ function ClassicMatchInner() {
   const canStart =
     roomApi.isHost &&
     connectedPlayers.length >= MIN_PLAYERS &&
-    allModelsReady &&
+    (!needsAi || allModelsReady) &&
     allReady
 
   let startDisabledReason: string | null = null
   if (connectedPlayers.length < MIN_PLAYERS) {
     startDisabledReason = `Need at least ${MIN_PLAYERS} players to start`
-  } else if (!allModelsReady) {
+  } else if (needsAi && !allModelsReady) {
     startDisabledReason = 'Waiting for all players to load DoodleNet'
   } else if (!allReady) {
     startDisabledReason = 'Waiting for all players to mark ready'
@@ -194,7 +209,7 @@ function ClassicMatchInner() {
                   value={mode}
                   onChange={e => setMode(e.target.value as GameMode)}
                 >
-                  {GAME_MODES.filter(modeRequiresAi).map(m => (
+                  {GAME_MODES.map(m => (
                     <option key={m} value={m}>
                       {GAME_MODE_LABELS[m]}
                     </option>
@@ -290,8 +305,8 @@ function ClassicMatchInner() {
               <span className="cm-pill" data-testid="lobby-mode-pill">
                 Mode: {GAME_MODE_LABELS[roomApi.mode]}
               </span>
-              <span className={allModelsReady ? 'cm-pill cm-pill--ok' : 'cm-pill cm-pill--warn'}>
-                Models {modelReadyCount}/{connectedPlayers.length}
+              <span className={needsAi ? (allModelsReady ? 'cm-pill cm-pill--ok' : 'cm-pill cm-pill--warn') : 'cm-pill cm-pill--ok'}>
+                {needsAi ? `Models ${modelReadyCount}/${connectedPlayers.length}` : 'No AI needed'}
               </span>
               <span className={allReady ? 'cm-pill cm-pill--ok' : 'cm-pill'}>
                 Ready {readyCount}/{connectedPlayers.length}
@@ -313,7 +328,7 @@ function ClassicMatchInner() {
                 value={roomApi.mode}
                 onChange={e => void roomApi.updateSettings({ mode: e.target.value as GameMode })}
               >
-                {GAME_MODES.filter(modeRequiresAi).map(m => (
+                {GAME_MODES.map(m => (
                   <option key={m} value={m}>
                     {GAME_MODE_LABELS[m]}
                   </option>
@@ -334,9 +349,11 @@ function ClassicMatchInner() {
                   {p.id === roomApi.playerId ? ' (You)' : ''}
                 </span>
                 <span className="cm-badges">
-                  <span className={p.modelReady ? 'cm-pill cm-pill--ok' : 'cm-pill cm-pill--warn'}>
-                    {p.modelReady ? 'Model' : 'Loading'}
-                  </span>
+                  {needsAi && (
+                    <span className={p.modelReady ? 'cm-pill cm-pill--ok' : 'cm-pill cm-pill--warn'}>
+                      {p.modelReady ? 'Model' : 'Loading'}
+                    </span>
+                  )}
                   <span className={p.ready ? 'cm-pill cm-pill--ok' : 'cm-pill'}>
                     {p.ready ? 'Ready' : 'Waiting'}
                   </span>
@@ -394,6 +411,10 @@ function ClassicMatchInner() {
           {game.eliminated ? (
             <div className="cm-spectator" data-testid="spectator-banner">
               Eliminated in Round {game.eliminatedRound} — spectating remaining players
+            </div>
+          ) : isSkribbl && !skribbl.isDrawer ? (
+            <div className="cm-notice" data-testid="skribbl-waiting-drawer">
+              <strong>{skribbl.drawer?.name ?? 'Drawer'}</strong> is choosing a word…
             </div>
           ) : !selection.hasSelected && selection.offers ? (
             <>
@@ -453,20 +474,74 @@ function ClassicMatchInner() {
 
       {roomApi.room && game.phase === 'COUNTDOWN' && (
         <section className="cm-card" aria-label="Countdown">
-          <h1>{game.eliminated ? 'Spectating next round…' : 'Get ready to draw!'}</h1>
+          <h1>{game.eliminated ? 'Spectating next round…' : isSkribbl && !skribbl.isDrawer ? 'Get ready to guess!' : 'Get ready to draw!'}</h1>
           <div className="cm-notice" data-testid="countdown-banner">
             {GAME_MODE_LABELS[game.mode]} · Starting in {timer.phaseRemainingSec}s
-            {!game.eliminated && (
+            {!game.eliminated && (!isSkribbl || skribbl.isDrawer) && (
               <>
                 {' '}
                 · Secret word: <strong>{game.selectedWord?.label ?? selection.selectedWord?.label ?? '…'}</strong>
+              </>
+            )}
+            {isSkribbl && !skribbl.isDrawer && (
+              <>
+                {' '}
+                · Drawer: <strong>{skribbl.drawer?.name ?? '…'}</strong>
               </>
             )}
           </div>
         </section>
       )}
 
-      {roomApi.room && game.phase === 'DRAWING' && (
+      {roomApi.room && game.phase === 'DRAWING' && isSkribbl && (
+        <section className="cm-card" aria-label="Drawing round">
+          <div className="cm-hud">
+            {skribbl.isDrawer ? (
+              <span className="cm-target" data-testid="secret-target">
+                Draw: {game.selectedWord?.label ?? selection.selectedWord?.label ?? '…'}
+              </span>
+            ) : (
+              <WordBlanks
+                wordHint={skribbl.skribbl?.wordHint ?? null}
+                wordLengths={skribbl.skribbl?.wordLengths ?? null}
+                solved={game.solved}
+                roundPoints={game.roundPoints}
+              />
+            )}
+            <span className="cm-pill">{GAME_MODE_LABELS[game.mode]}</span>
+            <span>
+              Round {game.round}/{game.totalRounds} · Turn {skribbl.skribbl?.turn ?? 1}/{skribbl.skribbl?.totalTurns ?? 1}
+            </span>
+            <strong data-testid="drawing-timer">{timer.phaseRemainingSec}s</strong>
+          </div>
+          <div className="cm-board-layout">
+            <div className="cm-canvas-col">
+              {skribbl.isDrawer ? (
+                <Surface
+                  ref={drawingRef}
+                  disabled={false}
+                  roundId={`${game.round}:${skribbl.skribbl?.turn ?? 0}:${game.selectedWord?.id ?? ''}`}
+                  undoable
+                />
+              ) : (
+                <Sketch strokes={skribbl.liveStrokes} label={`${skribbl.drawer?.name ?? 'Drawer'}’s drawing`} />
+              )}
+            </div>
+            <aside className="cm-telemetry" aria-label="Live Skribbl chat">
+              <SkribblChat
+                messages={skribbl.chatMessages}
+                meId={roomApi.playerId}
+                isDrawer={skribbl.isDrawer}
+                solved={game.solved}
+                roundPoints={game.roundPoints}
+                onSend={skribbl.sendChat}
+              />
+            </aside>
+          </div>
+        </section>
+      )}
+
+      {roomApi.room && game.phase === 'DRAWING' && !isSkribbl && (
         <section className="cm-card" aria-label="Drawing round">
           <div className="cm-hud">
             <span className="cm-target" data-testid="secret-target">
@@ -683,10 +758,18 @@ function ClassicMatchInner() {
             </span>
           </div>
           <p>
+            {isSkribbl && board.roundSummary.word ? (
+              <>
+                The word was <strong>{board.roundSummary.word.label}</strong> ·{' '}
+              </>
+            ) : null}
             {board.roundSummary.endedReason === 'all_solved'
               ? 'Everyone solved their drawing!'
-              : 'Time expired!'}{' '}
+              : board.roundSummary.endedReason === 'drawer_left'
+                ? 'Drawer left the turn.'
+                : 'Time expired!'}{' '}
             · Continuing in {timer.phaseRemainingSec}s
+            {isSkribbl && skribbl.nextDrawer ? ` · Next drawer: ${skribbl.nextDrawer.name}` : ''}
           </p>
           <ul className="cm-list cm-scroll-list">
             {board.roundSummary.players.map(entry => {

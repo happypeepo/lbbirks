@@ -22,10 +22,10 @@ Everyone owns tests for their feature. Use separate test files per task under te
 
 Periodically pull and integrate `origin/main` (`git fetch origin && git merge origin/main`) when starting a task, between milestones during long sessions, and before opening a PR so every branch stays aligned with merged AI, networking, and UI changes.
 
-Live AI & multiplayer integration points (supporting 2–32 simultaneous players per room across `classic`, `time_attack`, `one_stroke`, and `battle_royale` modes):
+Live AI & multiplayer integration points (supporting 2–32 simultaneous players per room across `classic`, `time_attack`, `one_stroke`, `battle_royale` and `skribbl` modes):
 - Typed React hooks in `apps/web/src/networking/index.ts` (`RoomProvider`, `useRoom`, `useGameState`, `useWordSelection`, `useRoundTimer`, `useLeaderboard`, `useDrawingInference` with live `chatLog`, `skipWord`, `eliminated`, `solvedCount`) — `@meddebug` and `@mru303` can wire gameplay/pages directly against these instead of raw Socket.IO events.
 - Reusable `<AiGuessChat entries={...} />` component in `apps/web/src/ai/index.ts` (1-line drop-in next to `<Surface />` for `@meddebug`'s `Board.tsx`).
-- Local dev previews: `/preview/inference` (standalone DoodleNet benchmark & live 500 ms AI guess chat) and `/preview/play` (full end-to-end multiplayer reference flow across all 4 modes).
+- Local dev previews: `/preview/inference` (standalone DoodleNet benchmark & live 500 ms AI guess chat) `/preview/play` (full end-to-end multiplayer reference flow across all modes) and `/preview/skribbl` (every Skribbl screen, offline).
 
 ## Test every change
 
