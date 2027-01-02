@@ -22,6 +22,7 @@ export {
   useRoomSnapshot,
   useRoomStore,
   useRoundTimer,
+  useSkribbl,
   useWordSelection,
   type RoomProviderProps,
 } from './hooks.ts'

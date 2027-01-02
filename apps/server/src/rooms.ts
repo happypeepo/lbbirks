@@ -25,7 +25,8 @@ export interface Rooms {
   roomState(code: string): Promise<PublicRoomState | null>
   /** Keeps a drawing for the gallery, and announces it if the round is already over. */
   saveDrawing(code: string, drawing: RoundDrawing): Promise<void>
-  drawings(code: string, roundStartAt: number): Promise<RoundDrawing[]>
+  /** The kept drawings that match, oldest turn first. */
+  drawings(code: string, wanted: (drawing: RoundDrawing) => boolean): Promise<RoundDrawing[]>
   clockSync(clientSentAt: number): AckResult<ClockSyncAck>
   open(): Promise<void>
   close(): Promise<void>
@@ -45,6 +46,10 @@ export class LocalRooms implements Rooms {
       ...options,
       hooks: {
         ...options.hooks,
+        onRoomState: room => {
+          if (room.phase === 'LOBBY') this.gallery.delete(room.code)
+          options.hooks?.onRoomState?.(room)
+        },
         onRoomClosed: event => {
           this.gallery.delete(event.roomCode)
           options.hooks?.onRoomClosed?.(event)
@@ -80,12 +85,13 @@ export class LocalRooms implements Rooms {
   async saveDrawing(code: string, drawing: RoundDrawing) {
     const room = this.engine.getRoomState(code)
     if (room?.roundStartAt !== drawing.roundStartAt) return
-    this.gallery.set(code, addDrawing(this.gallery.get(code) ?? [], drawing))
+    const keepRounds = room.settings.mode === 'skribbl'
+    this.gallery.set(code, addDrawing(this.gallery.get(code) ?? [], drawing, keepRounds))
     if (room.phase !== 'DRAWING') this.options.hooks?.onDrawing?.(code, drawing)
   }
 
-  async drawings(code: string, roundStartAt: number) {
-    return (this.gallery.get(code) ?? []).filter(d => d.roundStartAt === roundStartAt)
+  async drawings(code: string, wanted: (drawing: RoundDrawing) => boolean) {
+    return (this.gallery.get(code) ?? []).filter(wanted).sort((a, b) => a.roundStartAt - b.roundStartAt)
   }
 
   clockSync(clientSentAt: number) {

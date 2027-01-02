@@ -17,6 +17,7 @@ export async function submitDrawing(
 export async function listDrawings(rooms: Rooms, socketId: string): Promise<AckResult<DrawingListAck>> {
   const gallery = await rooms.act(socketId, (engine, id) => engine.openGallery(id))
   if (!gallery.ok) return gallery
-  const { code, roundStartAt } = gallery
-  return { ok: true, drawings: roundStartAt === null ? [] : await rooms.drawings(code, roundStartAt) }
+  const { code, roundStartAt, since } = gallery
+  if (since !== undefined) return { ok: true, drawings: await rooms.drawings(code, d => d.roundStartAt >= since) }
+  return { ok: true, drawings: await rooms.drawings(code, d => d.roundStartAt === roundStartAt) }
 }

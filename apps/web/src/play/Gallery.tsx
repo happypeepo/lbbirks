@@ -15,7 +15,7 @@ export function Gallery({ drawings, players, me }: {
     <ul className="gallery" aria-label="Drawings" tabIndex={0}>
       {players.flatMap(player => drawings.filter(d => d.playerId === player.id).map(drawing => (
         <Frame
-          key={`${player.id}:${drawing.categoryId}`}
+          key={`${player.id}:${drawing.categoryId}:${drawing.roundStartAt}`}
           drawing={drawing}
           artist={player.id === me ? `${player.name} (you)` : player.name}
         />

@@ -355,3 +355,50 @@ test('players resume with fresh state when an instance may have missed updates',
   await until(host, 'the seat is back', s => s.connection === 'connected' && s.room?.players[0].connected)
   admin.destroy()
 })
+
+test('a Skribbl match runs across two instances, and ends with the drawings of every turn', options, async t => {
+  const line = { ...stroke, points: [...stroke.points] }
+  const url = await redisUrl(t)
+  const shared = prefix()
+  const stores = [
+    player(t, (await startServer(t, url, shared)).address),
+    player(t, (await startServer(t, url, shared)).address),
+  ]
+  const created = await stores[0].createRoom('Host', { ...fast, mode: 'skribbl' })
+  assert.ok(created.ok)
+  assert.ok((await stores[1].joinRoom(created.room.code, 'Guest')).ok)
+
+  const playTurn = async (round: number, turn: number, hand: boolean) => {
+    const [drawer, guesser] = turn === 1 ? stores : [...stores].reverse()
+    const s = await until(drawer, `round ${round} turn ${turn} is drawing`, x =>
+      x.room?.phase === 'DRAWING' && x.room.round === round && x.room.skribbl?.turn === turn && x.watched)
+    const word = s.privateState!.selectedWord!
+    assert.ok((await drawer.shareDrawing({ round, strokes: [line] })).ok)
+    const seen = await until(guesser, 'the drawing arrives', x => x.liveDrawing?.strokes.length)
+    assert.equal(seen.liveDrawing!.playerId, s.playerId)
+    assert.equal(seen.privateState?.selectedWord, undefined)
+    const guess = await guesser.sendChat(word.label)
+    assert.equal(guess.ok && guess.outcome, 'correct')
+    await until(drawer, 'the guess shows up', x => x.chatMessages.some(m => m.kind === 'correct' && m.round === round && m.turn === turn))
+    if (hand) assert.ok((await drawer.submitDrawing(round, word.id, [line])).ok)
+    return word.id
+  }
+  const final = async () => {
+    await until(stores[1], 'the match is over', x => x.room?.phase === 'GAME_RESULTS')
+    const res = await stores[1].loadDrawings()
+    assert.ok(res.ok)
+    return res.drawings.map(d => d.categoryId)
+  }
+
+  assert.ok((await stores[0].startMatch()).ok)
+  const words = []
+  for (const round of [1, 2]) for (const turn of [1, 2]) words.push(await playTurn(round, turn, true))
+  assert.deepEqual(await final(), words)
+  assert.deepEqual(stores[1].getSnapshot().drawings.map(d => d.categoryId), words)
+
+  assert.ok((await stores[0].rematch()).ok)
+  await until(stores[1], 'the lobby opens', x => x.room?.phase === 'LOBBY' && !x.chatMessages.length)
+  assert.ok((await stores[0].startMatch()).ok)
+  for (const round of [1, 2]) for (const turn of [1, 2]) await playTurn(round, turn, false)
+  assert.deepEqual(await final(), [], 'the last match is not shown again')
+})

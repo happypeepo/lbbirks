@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { categories, roundTicks, tickMs, type Drawing, type Guess } from '../../../../packages/shared/game.ts'
+import { modeRequiresAi, type PublicRoomState } from '../../../../packages/shared/state.ts'
 import { shareStrokes } from '../../../../packages/shared/strokes.ts'
 import { qualifiesForRound, thresholdForTick } from '../../../../packages/shared/scoring.ts'
 import {
@@ -355,6 +356,21 @@ export type UseDrawingInferenceResult = {
   clearCanvas: () => void
 }
 
+const IDLE_MODEL_SNAPSHOT: ModelSnapshot = {
+  status: 'idle',
+  backend: null,
+  webGpuAvailable: false,
+  loadMs: null,
+  warmupMs: null,
+  tensorCount: 0,
+  cached: false,
+  error: null,
+}
+
+export function shouldEnableDrawingInference(room: PublicRoomState | null, enabled: boolean): boolean {
+  return enabled && (!room || modeRequiresAi(room.settings.mode))
+}
+
 export function useDrawingInference({
   drawingRef,
   enabled = true,
@@ -366,6 +382,7 @@ export function useDrawingInference({
   const snap = useRoomSnapshot()
   const room = snap.room
   const myPlayer = room && snap.playerId ? room.players.find(p => p.id === snap.playerId) ?? null : null
+  const aiEnabled = shouldEnableDrawingInference(room, enabled)
 
   const runtimeRef = useRef<DoodleNetRuntime | null>(null)
   const driverRef = useRef<SyncedInferenceDriver | null>(null)
@@ -374,16 +391,7 @@ export function useDrawingInference({
   const lastWordIdRef = useRef<number | null>(null)
   const lastEliminatedRef = useRef<boolean>(false)
 
-  const [modelSnap, setModelSnap] = useState<ModelSnapshot>({
-    status: 'idle',
-    backend: null,
-    webGpuAvailable: false,
-    loadMs: null,
-    warmupMs: null,
-    tensorCount: 0,
-    cached: false,
-    error: null,
-  })
+  const [modelSnap, setModelSnap] = useState<ModelSnapshot>(IDLE_MODEL_SNAPSHOT)
 
   const [infState, setInfState] = useState<SyncedInferenceState>({
     currentTick: 0,
@@ -400,6 +408,10 @@ export function useDrawingInference({
 
   // Own and auto-load DoodleNetRuntime safely under React 19 StrictMode.
   useEffect(() => {
+    if (!aiEnabled) {
+      setModelSnap(IDLE_MODEL_SNAPSHOT)
+      return
+    }
     const preferred: readonly InferenceBackend[] | undefined = backend ? [backend] : undefined
     const runtime = new DoodleNetRuntime({ preferredBackends: preferred })
     runtimeRef.current = runtime
@@ -412,13 +424,16 @@ export function useDrawingInference({
       runtime.dispose()
       if (runtimeRef.current === runtime) runtimeRef.current = null
     }
-  }, [backend])
+  }, [aiEnabled, backend])
 
-  // Sync local model readiness to the room whenever connected & in a room.
+  // Sync local model readiness to the room whenever connected & in an AI-requiring room.
   const inRoom = Boolean(room && snap.playerId && snap.connection === 'connected')
-  const isModelReady = modelSnap.status === 'ready'
+  const isModelReady = aiEnabled && modelSnap.status === 'ready'
   const serverSeesReady = myPlayer?.modelReady ?? false
-  const reportKey = inRoom && room && snap.playerId ? `${room.code}:${snap.playerId}:${isModelReady}` : null
+  const reportKey =
+    aiEnabled && inRoom && room && snap.playerId
+      ? `${room.code}:${snap.playerId}:${isModelReady}`
+      : null
 
   useEffect(() => {
     if (!reportKey) {
@@ -442,17 +457,21 @@ export function useDrawingInference({
   const phase = room?.phase ?? null
   const gameMode = room?.settings.mode ?? 'classic'
   const round = room?.round ?? 0
+  const skribblTurn = room?.skribbl?.turn ?? 0
   const totalTicks = room?.totalTicks ?? 120
   const solved = myPlayer?.solved ?? false
   const eliminated = myPlayer?.eliminated ?? false
   const eliminatedRound = myPlayer?.eliminatedRound ?? null
   const selectedWord =
-    room && snap.privateState && snap.privateState.round === room.round
+    room &&
+    snap.privateState &&
+    snap.privateState.round === room.round &&
+    (!room.skribbl || snap.privateState.turn === room.skribbl.turn)
       ? snap.privateState.selectedWord ?? null
       : null
 
   useEffect(() => {
-    const resetKey = `${room?.code ?? ''}:${round}:${phase ?? ''}`
+    const resetKey = `${room?.code ?? ''}:${round}:${skribblTurn}:${phase ?? ''}`
     if (lastResetKeyRef.current === resetKey) return
     lastResetKeyRef.current = resetKey
 
@@ -471,7 +490,7 @@ export function useDrawingInference({
         chatLog: [],
       }))
     }
-  }, [room?.code, round, phase, totalTicks, drawingRef])
+  }, [room?.code, round, skribblTurn, phase, totalTicks, drawingRef])
 
   // Auto-clear canvas when Time Attack rotates to a new word (solve or skip).
   useEffect(() => {
@@ -508,9 +527,9 @@ export function useDrawingInference({
   }, [eliminated, eliminatedRound, round])
 
   // Practice reuses the same model, confidence thresholds and stale-result guards.
-  const soloStart = !room && enabled && isModelReady ? practiceStartedAt : undefined
+  const soloStart = !room && aiEnabled && isModelReady ? practiceStartedAt : undefined
   const activeDrawing =
-    enabled &&
+    aiEnabled &&
     isModelReady &&
     phase === 'DRAWING' &&
     room?.roundStartAt !== null &&

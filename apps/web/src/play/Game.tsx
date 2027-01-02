@@ -5,11 +5,13 @@ import {
   GAME_MODE_LABELS,
   MAX_PLAYERS,
   MIN_PLAYERS,
+  modeRequiresAi,
   type GameMode,
   type MatchSettings,
 } from '../../../../packages/shared/state.ts'
 import type { AckResult } from '../../../../packages/shared/protocol.ts'
 import { AiGuessChat } from '../ai/index.ts'
+import { Sketch } from '../canvas/Sketch.tsx'
 import { Surface } from '../canvas/Surface.tsx'
 import {
   useDrawingInference,
@@ -19,6 +21,7 @@ import {
   useRoundDrawings,
   useRoundTimer,
   useShareDrawing,
+  useSkribbl,
   useWordSelection,
 } from '../networking/index.ts'
 import { Critter, Icon, Logo, palette, type Look } from '../split/Art.tsx'
@@ -26,6 +29,7 @@ import { AvatarPicker, clickSound, Countdown } from '../split/Controls.tsx'
 import { playMusic } from '../split/music.ts'
 import { Gallery } from './Gallery.tsx'
 import { deal, saveSketch, type Practice } from './practice.ts'
+import { SkribblChat, SkribblWordBar } from './SkribblParts.tsx'
 import { useOneStroke } from './useOneStroke.ts'
 import { Watch } from './Watch.tsx'
 
@@ -34,6 +38,7 @@ const MODE_HINTS: Record<GameMode, string> = {
   time_attack: 'One round. Draw as many words as you can. 100 points each.',
   one_stroke: 'Lift your finger and the drawing locks. Clear to try again.',
   battle_royale: 'Miss your word and you are out. Rounds keep getting shorter.',
+  skribbl: 'No AI. Take turns drawing while everyone else types guesses. Faster guesses score more.',
 }
 const SKIP_COOLDOWN_MS = 2_000
 const SCREENS = {
@@ -103,8 +108,10 @@ export function Game() {
   const [copied, setCopied] = useState(false)
   const [skipCooling, setSkipCooling] = useState(false)
 
-  const canDraw = !game.eliminated && (game.mode === 'time_attack' || !game.solved)
-  const watching = game.phase === 'DRAWING' && !canDraw
+  const { skribbl, isDrawer, drawer, nextDrawer, liveStrokes, chatMessages, sendChat } = useSkribbl()
+  const artist = drawer?.name ?? 'The artist'
+  const canDraw = skribbl ? isDrawer : !game.eliminated && (game.mode === 'time_attack' || !game.solved)
+  const watching = game.phase === 'DRAWING' && !skribbl && !canDraw
   useShareDrawing(drawingRef)
   const stroke = useOneStroke(game.mode === 'one_stroke' && canDraw, `${game.phase}:${game.round}`)
 
@@ -183,9 +190,10 @@ export function Game() {
   }
 
   const settings = room.room?.settings
+  const needsAi = !settings || modeRequiresAi(settings.mode)
   const change = (next: Partial<MatchSettings>) => void run(() => room.updateSettings(next))
   const online = room.players.filter(p => p.connected)
-  const loading = online.filter(p => !p.modelReady).length
+  const loading = needsAi ? online.filter(p => !p.modelReady).length : 0
   const waitingFor =
     online.length < MIN_PLAYERS
       ? 'Invite at least one more player to start.'
@@ -198,7 +206,8 @@ export function Game() {
   const avatarFor = (id: string, player: string) => room.players.find(p => p.id === id)?.look ?? lookFor(player)
   useEffect(() => (audio ? playMusic() : undefined), [audio])
   const clock = <span className="clock" role="timer">{timer.phaseRemainingSec}s</span>
-  const roundLabel = game.mode === 'time_attack' ? 'Time Attack' : `Round ${game.round} of ${game.totalRounds}`
+  const roundLabel = game.mode === 'time_attack' ? 'Time Attack'
+    : `Round ${game.round} of ${game.totalRounds}${skribbl ? ` · Turn ${skribbl.turn} of ${skribbl.totalTurns}` : ''}`
 
   return (
     <div className={`game live ${screen}${focus ? ' focus-mode' : ''}`} onClickCapture={event => {
@@ -317,14 +326,18 @@ export function Game() {
                 <li className={p.id === room.playerId ? 'you' : ''} key={p.id}>
                   <Critter look={p.look ?? lookFor(p.name)} />
                   <span className="name">{p.name}{p.id === room.playerId && ' (you)'}</span>
-                  <small>{!p.connected ? 'Offline' : !p.modelReady ? 'Loading AI…' : p.id === room.hostId ? 'Host' : 'Ready'}</small>
+                  <small>{!p.connected ? 'Offline' : needsAi && !p.modelReady ? 'Loading AI…' : p.id === room.hostId ? 'Host' : 'Ready'}</small>
                 </li>
               ))}
             </ul>
             {room.isHost ? (
               <div className="options">
                 <label>Mode
-                  <select value={settings.mode} onChange={e => change({ mode: e.target.value as GameMode })}>
+                  <select value={settings.mode} onChange={e => {
+                    const mode = e.target.value as GameMode
+                    // Everyone draws once a round, so ten rounds would take hours in a big room.
+                    change({ mode, ...(mode === 'skribbl' && { roundCount: 3 }) })
+                  }}>
                     {GAME_MODES.map(mode => <option key={mode} value={mode}>{GAME_MODE_LABELS[mode]}</option>)}
                   </select>
                 </label>
@@ -366,9 +379,14 @@ export function Game() {
           <section className="panel" aria-label="Word selection">
             <p>{roundLabel}</p>
             <div className="row">
-              <h1>{game.eliminated ? 'You’re out' : words.hasSelected ? 'Locked in!' : 'Pick a word'}</h1>{clock}
+              <h1>{game.eliminated ? 'You’re out' : skribbl && !isDrawer ? `${artist} is choosing` : words.hasSelected ? 'Locked in!' : 'Pick a word'}</h1>{clock}
             </div>
-            {game.eliminated ? (
+            {skribbl && !isDrawer ? (
+              <div className="skribbl-chooser">
+                {drawer && <Critter look={avatarFor(drawer.id, drawer.name)} />}
+                <p>Get ready to guess what they draw.</p>
+              </div>
+            ) : game.eliminated ? (
               <p>{game.aliveCount} players are still in. Stick around for the winner.</p>
             ) : words.hasSelected ? (
               <p>You’re drawing <strong>{words.selectedWord?.label}</strong>. Waiting for the others…</p>
@@ -390,13 +408,40 @@ export function Game() {
 
         {game.phase === 'COUNTDOWN' && (
           <section className="panel" aria-label="Get ready">
-            <p>{game.eliminated ? 'Next round starts in' : 'Get ready to draw'}</p>
-            {!game.eliminated && <h1>{game.selectedWord?.label}</h1>}
+            <p>{game.eliminated ? 'Next round starts in' : canDraw ? 'Get ready to draw' : 'Get ready to guess'}</p>
+            {!game.eliminated && <h1>{canDraw ? game.selectedWord?.label : `${artist} is drawing`}</h1>}
             <div className="big" role="timer">{timer.phaseRemainingSec}</div>
           </section>
         )}
 
-        {(solo || game.phase === 'DRAWING') && (
+        {skribbl && game.phase === 'DRAWING' && (
+          <section className={`panel arena ${isDrawer ? 'skribbl-drawer' : 'skribbl-guesser'}`} aria-label="Drawing round">
+            <SkribblWordBar
+              label={roundLabel}
+              isDrawer={isDrawer}
+              drawerName={artist}
+              word={game.selectedWord?.label ?? null}
+              wordHint={skribbl.wordHint}
+              wordLengths={skribbl.wordLengths}
+              solved={game.solved}
+              roundPoints={game.roundPoints}
+              solvedCount={room.players.filter(p => p.solved).length}
+              guesserCount={online.filter(p => p.id !== skribbl.drawerId).length}
+              clock={clock}
+            />
+            <div className="board">
+              {isDrawer
+                ? <Surface ref={drawingRef} roundId={`${game.round}:${skribbl.turn}`} />
+                : <Sketch strokes={liveStrokes} label={`${artist}’s drawing`} />}
+            </div>
+            <div className="side skribbl-side">
+              <SkribblChat messages={chatMessages} meId={room.playerId} isDrawer={isDrawer} solved={game.solved}
+                roundPoints={game.roundPoints} onSend={sendChat} />
+            </div>
+          </section>
+        )}
+
+        {(solo || (game.phase === 'DRAWING' && !skribbl)) && (
           <section className="panel arena" aria-label="Drawing round">
             <div className="row">
               <h1 data-testid="target">{game.eliminated ? 'You’re out' : watching ? `The AI got it! +${points(game.roundPoints)}` : `Draw ${solo?.target.label ?? game.selectedWord?.label ?? ''}`}</h1>
@@ -448,13 +493,20 @@ export function Game() {
 
         {game.phase === 'ROUND_RESULTS' && board.roundSummary && (
           <section className="panel" aria-label="Round results">
-            <div className="row"><h1>Round {board.roundSummary.round} results</h1>{clock}</div>
+            <div className="row">
+              <h1>{!skribbl ? `Round ${board.roundSummary.round} results`
+                : board.roundSummary.word ? `The word was ${board.roundSummary.word.label}!` : `${artist} left`}</h1>
+              {clock}
+            </div>
+            {skribbl && <p>{nextDrawer ? `Next up: ${nextDrawer.name} draws` : 'Final results next!'}</p>}
             <ul className="people">
               {ranked.map(p => (
                 <li className={p.playerId === room.playerId ? 'you' : ''} key={p.playerId}>
                   <Critter look={avatarFor(p.playerId, p.name)} />
-                  <span className="name">{p.name}<small>{p.target?.label ?? 'No word'}{p.eliminated && ' · Out'}</small></span>
-                  <strong>{p.solved ? `+${p.roundPoints}` : 'Missed'}</strong>
+                  <span className="name">{p.name}{skribbl
+                    ? p.playerId === board.roundSummary?.drawerId && <small>Drew this one</small>
+                    : <small>{p.target?.label ?? 'No word'}{p.eliminated && ' · Out'}</small>}</span>
+                  <strong>{p.solved || skribbl ? `+${p.roundPoints}` : 'Missed'}</strong>
                 </li>
               ))}
             </ul>
@@ -490,6 +542,7 @@ export function Game() {
         <h1>How to play</h1>
         <p>Hit Play! to practice solo, or create a room to race friends. Pick a secret word and draw it before time runs out.</p>
         <p>The AI on your own device guesses as you draw. Once it names your word, you score. It gets less picky halfway through.</p>
+        <p>In Skribbl mode there is no AI. One player draws and everyone else types guesses.</p>
         <p>The AI runs on your own device. Your drawing is shared with the players in your room.</p>
         <button className="key green" onClick={() => help.current?.close()}>Got it!</button>
       </dialog>

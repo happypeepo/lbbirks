@@ -187,10 +187,10 @@ test('sending a drawing twice keeps one, a rematch starts empty, and a closed ro
 
   await m.submit('b')
   const second = m.room().roundStartAt!
-  assert.equal((await m.rooms.drawings(m.code, first)).length, 0)
-  assert.equal((await m.rooms.drawings(m.code, second)).length, 1)
+  assert.equal((await m.rooms.drawings(m.code, d => d.roundStartAt === first)).length, 0)
+  assert.equal((await m.rooms.drawings(m.code, d => d.roundStartAt === second)).length, 1)
   for (const s of ['a', 'b']) await m.rooms.act(s, (engine, id) => engine.leaveRoom(id))
-  assert.equal((await m.rooms.drawings(m.code, second)).length, 0)
+  assert.equal((await m.rooms.drawings(m.code, d => d.roundStartAt === second)).length, 0)
 })
 
 test('a Time Attack match saved before galleries existed can still be played', () => {

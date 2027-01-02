@@ -5,6 +5,8 @@ import { io, type ManagerOptions, type Socket, type SocketOptions } from 'socket
 import {
   SOCKET_PATH,
   type AckResult,
+  type ChatMessageEvent,
+  type ChatSendAck,
   type ClientToServerEvents,
   type ClockSyncAck,
   type DrawingListAck,
@@ -59,6 +61,8 @@ export type RoomStoreSnapshot = {
   watched: DrawingWatchedEvent | null
   /** The latest drawing of the player being watched. */
   liveDrawing: DrawingLiveEvent | null
+  /** Skribbl chat & guess messages (capped to the latest 200 entries). */
+  chatMessages: readonly ChatMessageEvent[]
   lastError: { code: ErrorCode; message: string } | null
   clock: ClockSyncSnapshot
 }
@@ -78,6 +82,7 @@ export type RoomStoreOptions = {
 }
 
 const DEFAULT_STORAGE_KEY = 'lbbirks.session.v1'
+const MAX_CHAT_MESSAGES = 200
 
 function defaultServerUrl(): string | undefined {
   const env = (import.meta as { env?: Record<string, string | undefined> }).env
@@ -187,6 +192,7 @@ export class RoomStore {
       drawings: [],
       watched: null,
       liveDrawing: null,
+      chatMessages: [],
       lastError: null,
       clock: this.clockSync.getSnapshot(),
     }
@@ -314,7 +320,7 @@ export class RoomStore {
       const payload = { name, ...(settings && { settings }), ...(look && { look }) }
       const res = await this.emitAck<RoomSessionAck>('room:create', payload)
       if (!this.disposed && seq === this.sessionSeq) {
-        this.applySessionAck(res)
+        this.applySessionAck(res, true)
       }
       return res
     } finally {
@@ -331,7 +337,7 @@ export class RoomStore {
 
       const res = await this.emitAck<RoomSessionAck>('room:join', { code, name, ...(look && { look }) })
       if (!this.disposed && seq === this.sessionSeq) {
-        this.applySessionAck(res)
+        this.applySessionAck(res, true)
       }
       return res
     } finally {
@@ -423,7 +429,12 @@ export class RoomStore {
     })
     if (res.ok) {
       const prevPrivate = this.snapshot.privateState
-      if (prevPrivate && prevPrivate.round === res.round) {
+      const roomTurn = this.snapshot.room?.skribbl?.turn
+      if (
+        prevPrivate &&
+        prevPrivate.round === res.round &&
+        (roomTurn === undefined || prevPrivate.turn === roomTurn)
+      ) {
         this.updateSnapshot({
           privateState: { ...prevPrivate, selectedWord: res.selectedWord },
           lastError: null,
@@ -486,6 +497,10 @@ export class RoomStore {
     return res
   }
 
+  sendChat(text: string): Promise<AckResult<ChatSendAck>> {
+    return this.emitAck<ChatSendAck>('chat:send', { text })
+  }
+
   watchPlayer(payload: DrawingWatchPayload): Promise<AckResult> {
     return this.emitAck('drawing:watch', payload)
   }
@@ -499,11 +514,15 @@ export class RoomStore {
     return this.emitAck('drawing:submit', { round, categoryId, strokes })
   }
 
+  /** Skribbl shows the whole match at the end, so its earlier turns are kept. */
+  private withDrawing = (known: readonly RoundDrawing[], next: RoundDrawing) =>
+    addDrawing(known, next, this.snapshot.room?.settings.mode === 'skribbl')
+
   async loadDrawings(): Promise<AckResult<DrawingListAck>> {
     const res = await this.emitAck<DrawingListAck>('drawing:list')
     if (this.disposed) return res
     if (res.ok) {
-      this.updateSnapshot({ drawings: res.drawings.reduce(addDrawing, [...this.snapshot.drawings]) })
+      this.updateSnapshot({ drawings: res.drawings.reduce(this.withDrawing, [...this.snapshot.drawings]) })
     } else if (res.code !== 'INVALID_PHASE') {
       this.updateSnapshot({ lastError: { code: res.code, message: res.message } })
     }
@@ -573,13 +592,7 @@ export class RoomStore {
     this.socket.on('room:state', room => {
       if (this.disposed) return
       if (this.isOutdated(room)) return
-      const phaseChanged = room.phase !== this.snapshot.room?.phase
-      const clearSolved = room.phase === 'LOBBY' || room.phase === 'WORD_SELECTION'
-      this.updateSnapshot({
-        room,
-        ...(clearSolved ? { lastSolved: null } : {}),
-        ...(phaseChanged ? { lastError: null, liveDrawing: null } : {}),
-      })
+      this.updateSnapshot(this.roomStatePatch(room))
     })
 
     this.socket.on('player:private', privateState => {
@@ -613,9 +626,19 @@ export class RoomStore {
       this.updateSnapshot({ liveDrawing })
     })
 
+    this.socket.on('chat:message', event => {
+      if (this.disposed) return
+      const prev = this.snapshot.chatMessages
+      if (prev.some(m => m.id === event.id)) return
+      const next = [...prev, event]
+      this.updateSnapshot({
+        chatMessages: next.length > MAX_CHAT_MESSAGES ? next.slice(next.length - MAX_CHAT_MESSAGES) : next,
+      })
+    })
+
     this.socket.on('round:drawing', drawing => {
       if (this.disposed) return
-      this.updateSnapshot({ drawings: addDrawing(this.snapshot.drawings, drawing) })
+      this.updateSnapshot({ drawings: this.withDrawing(this.snapshot.drawings, drawing) })
     })
 
     this.socket.on('room:closed', () => {
@@ -721,7 +744,26 @@ export class RoomStore {
     })
   }
 
-  private applySessionAck(res: AckResult<RoomSessionAck>): void {
+  private roomStatePatch(room: PublicRoomState): Partial<RoomStoreSnapshot> {
+    const prev = this.snapshot.room
+    const roomChanged = prev !== null && prev.code !== room.code
+    const phaseChanged = roomChanged || room.phase !== prev?.phase
+    const roundChanged = roomChanged || room.round !== prev?.round
+    const turnChanged =
+      room.skribbl?.turn !== prev?.skribbl?.turn ||
+      room.skribbl?.drawerId !== prev?.skribbl?.drawerId
+    const clearSolved = room.phase === 'LOBBY' || room.phase === 'WORD_SELECTION' || turnChanged
+    const clearChat = roomChanged || (room.phase === 'LOBBY' && prev?.phase !== 'LOBBY')
+    return {
+      room,
+      ...(clearSolved ? { lastSolved: null } : {}),
+      ...(clearChat ? { chatMessages: [], drawings: [] } : {}),
+      ...(phaseChanged ? { lastError: null } : {}),
+      ...(phaseChanged || roundChanged || turnChanged ? { liveDrawing: null } : {}),
+    }
+  }
+
+  private applySessionAck(res: AckResult<RoomSessionAck>, resetChat = false): void {
     if (res.ok) {
       const session: StoredSession = {
         code: res.room.code,
@@ -729,11 +771,13 @@ export class RoomStore {
         reconnectToken: res.reconnectToken,
       }
       writeStoredSession(this.storage, this.storageKey, session)
+      const roomPatch = this.isOutdated(res.room) ? {} : this.roomStatePatch(res.room)
       this.updateSnapshot({
-        room: this.isOutdated(res.room) ? this.snapshot.room : res.room,
+        ...roomPatch,
         playerId: res.playerId,
         reconnectToken: res.reconnectToken,
         storedSession: session,
+        ...(resetChat ? { chatMessages: [] } : {}),
         lastError: null,
       })
     } else {
@@ -743,7 +787,8 @@ export class RoomStore {
 
   private applyRoomAck(res: AckResult<RoomStateAck>): void {
     if (res.ok) {
-      this.updateSnapshot({ ...(this.isOutdated(res.room) ? {} : { room: res.room }), lastError: null })
+      const roomPatch = this.isOutdated(res.room) ? {} : this.roomStatePatch(res.room)
+      this.updateSnapshot({ ...roomPatch, lastError: null })
     } else {
       this.updateSnapshot({ lastError: { code: res.code, message: res.message } })
     }
@@ -777,6 +822,7 @@ export class RoomStore {
       drawings: [],
       watched: null,
       liveDrawing: null,
+      chatMessages: [],
     })
   }
 

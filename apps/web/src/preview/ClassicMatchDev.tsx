@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import type { Drawing } from '../../../../packages/shared/game.ts'
-import { GAME_MODES, GAME_MODE_LABELS, MAX_PLAYERS, MIN_PLAYERS, type GameMode } from '../../../../packages/shared/state.ts'
+import { GAME_MODES, GAME_MODE_LABELS, MAX_PLAYERS, MIN_PLAYERS, modeRequiresAi, type GameMode } from '../../../../packages/shared/state.ts'
 import { AiGuessChat } from '../ai/index.ts'
 import { Surface } from '../canvas/Surface.tsx'
 import {
@@ -194,7 +194,7 @@ function ClassicMatchInner() {
                   value={mode}
                   onChange={e => setMode(e.target.value as GameMode)}
                 >
-                  {GAME_MODES.map(m => (
+                  {GAME_MODES.filter(modeRequiresAi).map(m => (
                     <option key={m} value={m}>
                       {GAME_MODE_LABELS[m]}
                     </option>
@@ -313,7 +313,7 @@ function ClassicMatchInner() {
                 value={roomApi.mode}
                 onChange={e => void roomApi.updateSettings({ mode: e.target.value as GameMode })}
               >
-                {GAME_MODES.map(m => (
+                {GAME_MODES.filter(modeRequiresAi).map(m => (
                   <option key={m} value={m}>
                     {GAME_MODE_LABELS[m]}
                   </option>

@@ -13,12 +13,17 @@ import {
 } from 'react'
 import { thresholdForTick } from '../../../../packages/shared/scoring.ts'
 import type { Choice, Offers } from '../../../../packages/shared/game.ts'
+import type { AckResult, ChatMessageEvent, ChatSendAck } from '../../../../packages/shared/protocol.ts'
 import type {
   LeaderboardEntry,
   MatchSettings,
   PublicPlayerState,
+  SkribblRoomState,
 } from '../../../../packages/shared/state.ts'
+import type { SharedStroke } from '../../../../packages/shared/strokes.ts'
 import { RoomStore, type RoomStoreOptions, type RoomStoreSnapshot, type StoredSession } from './roomStore.ts'
+
+const EMPTY_STROKES: readonly SharedStroke[] = []
 
 const RoomStoreContext = createContext<RoomStore | null>(null)
 
@@ -135,8 +140,12 @@ export function useGameState() {
     room && snap.playerId ? room.players.find(p => p.id === snap.playerId) ?? null : null
   const isHost = Boolean(room && snap.playerId && room.hostId === snap.playerId)
   const priv = snap.privateState
-  const selectedWord: Choice | null =
-    room && priv && priv.round === room.round ? priv.selectedWord ?? null : null
+  const skribbl = room?.skribbl ?? null
+  const isDrawer = Boolean(skribbl && snap.playerId && skribbl.drawerId === snap.playerId)
+  const sameTurn = Boolean(
+    room && priv && priv.round === room.round && (!room.skribbl || priv.turn === room.skribbl.turn)
+  )
+  const selectedWord: Choice | null = sameTurn ? priv!.selectedWord ?? null : null
   const aliveCount = room ? room.players.filter(p => !p.eliminated).length : 0
 
   return {
@@ -148,6 +157,8 @@ export function useGameState() {
     phaseEndsAt: room?.phaseEndsAt ?? null,
     roundStartAt: room?.roundStartAt ?? null,
     roundSummary: room?.roundSummary ?? null,
+    skribbl,
+    isDrawer,
     isHost,
     myPlayer,
     selectedWord,
@@ -200,10 +211,14 @@ export function useWordSelection(refreshMs = 100) {
   const room = snap.room
   const priv = snap.privateState
   const round = room?.round ?? 0
-  const sameRound = priv !== null && priv.round === round
+  const sameTurn =
+    room !== null &&
+    priv !== null &&
+    priv.round === round &&
+    (!room.skribbl || priv.turn === room.skribbl.turn)
 
-  const offers: Offers | null = sameRound && priv.offers ? priv.offers : null
-  const selectedWord: Choice | null = sameRound && priv.selectedWord ? priv.selectedWord : null
+  const offers: Offers | null = sameTurn && priv.offers ? priv.offers : null
+  const selectedWord: Choice | null = sameTurn && priv.selectedWord ? priv.selectedWord : null
   const myPlayer = room && snap.playerId ? room.players.find(p => p.id === snap.playerId) ?? null : null
   const hasSelected = Boolean(myPlayer?.wordSelected || selectedWord)
 
@@ -240,5 +255,45 @@ export function useLeaderboard() {
     myRank: myEntry?.rank ?? null,
     winner: winners[0] ?? null,
     winners,
+  }
+}
+
+export function useSkribbl(): {
+  skribbl: SkribblRoomState | null
+  isDrawer: boolean
+  drawer: PublicPlayerState | null
+  nextDrawer: PublicPlayerState | null
+  liveStrokes: readonly SharedStroke[]
+  chatMessages: readonly ChatMessageEvent[]
+  sendChat: (text: string) => Promise<AckResult<ChatSendAck>>
+} {
+  const store = useRoomStore()
+  const snap = useRoomSnapshot()
+  const room = snap.room
+  const skribbl = room?.skribbl ?? null
+  const isDrawer = Boolean(skribbl && snap.playerId && skribbl.drawerId === snap.playerId)
+  const drawer = skribbl?.drawerId
+    ? room?.players.find(p => p.id === skribbl.drawerId) ?? null
+    : null
+  const nextDrawer = skribbl?.nextDrawerId
+    ? room?.players.find(p => p.id === skribbl.nextDrawerId) ?? null
+    : null
+  const liveStrokes =
+    room?.phase === 'DRAWING' &&
+    skribbl?.drawerId &&
+    snap.liveDrawing?.round === room.round &&
+    snap.liveDrawing.playerId === skribbl.drawerId
+      ? snap.liveDrawing.strokes
+      : EMPTY_STROKES
+  const sendChat = useCallback((text: string) => store.sendChat(text), [store])
+
+  return {
+    skribbl,
+    isDrawer,
+    drawer,
+    nextDrawer,
+    liveStrokes,
+    chatMessages: snap.chatMessages,
+    sendChat,
   }
 }
