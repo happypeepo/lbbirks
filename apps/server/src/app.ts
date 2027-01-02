@@ -4,6 +4,7 @@ import { validateDrawingSubmit } from '../../../packages/shared/drawings.ts'
 import { categories, tickMs } from '../../../packages/shared/game.ts'
 import {
   SOCKET_PATH,
+  validateChatSend,
   validateClockSync,
   validateDrawingShare,
   validateDrawingWatch,
@@ -102,6 +103,12 @@ export function createApp(options: AppOptions = {}) {
         io.sockets.sockets.get(socketId)?.leave(roomCode)
       },
       onAudience: (socketId, audience) => spectating.setAudience(socketId, audience),
+      onChatMessage: event => {
+        io.to(event.roomCode).emit('chat:message', event)
+      },
+      onPlayerChatMessage: (socketId, event) => {
+        io.to(socketId).emit('chat:message', event)
+      },
     },
   }
   const rooms: Rooms = options.redis
@@ -255,6 +262,20 @@ export function createApp(options: AppOptions = {}) {
         return
       }
       act(ack, (engine, id) => engine.submitGuess(id, parsed.value))
+    })
+
+    const chatTooSoon = tooSoon()
+    socket.on('chat:send', (raw, ack) => {
+      const parsed = validateChatSend(raw)
+      if (!parsed.ok) {
+        reply(ack, { ok: false, code: 'INVALID_PAYLOAD', message: parsed.message })
+        return
+      }
+      if (chatTooSoon()) {
+        reply(ack, { ok: false, code: 'RATE_LIMITED', message: 'Sending messages too fast. Try again.' })
+        return
+      }
+      act(ack, (engine, id) => engine.sendChat(id, parsed.value))
     })
 
     const watchTooSoon = tooSoon()

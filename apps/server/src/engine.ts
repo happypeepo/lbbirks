@@ -9,6 +9,7 @@ import {
   MIN_PLAYERS,
   isRoundOver,
   isStillDrawing,
+  modeRequiresAi,
   roundDurationForRound,
   totalTicksForDuration,
   type GamePhase,
@@ -17,9 +18,24 @@ import {
   type PublicPlayerState,
   type PublicRoomState,
   type RoundSummary,
+  type SkribblRoomState,
 } from '../../../packages/shared/state.ts'
+import {
+  buildHintSchedule,
+  containsSpoiler,
+  evaluateSkribblGuess,
+  maskWord,
+  skribblDrawerBonusDelta,
+  skribblGuesserPoints,
+  wordHintLengths,
+  type HintReveal,
+} from '../../../packages/shared/skribbl.ts'
 import type {
   AckResult,
+  ChatMessageEvent,
+  ChatMessageKind,
+  ChatSendAck,
+  ChatSendPayload,
   ClockSyncAck,
   DrawingWatchPayload,
   ErrorCode,
@@ -52,6 +68,8 @@ export type EngineHooks = {
   /** From the rooms, not the engine: a drawing that came in after its round ended. */
   onDrawing?: (roomCode: string, drawing: RoundDrawing) => void
   onAudience?: (drawerSocketId: string, audience: Audience) => void
+  onChatMessage?: (event: ChatMessageEvent) => void
+  onPlayerChatMessage?: (socketId: string, event: ChatMessageEvent) => void
 }
 
 export type EngineOptions = {
@@ -106,6 +124,7 @@ type InternalRoom = {
   hostId: string
   settings: MatchSettings
   round: number
+  matchStartAt: number | null
   phaseEndsAt: number | null
   roundStartAt: number | null
   roundEndedAt: number | null
@@ -116,12 +135,20 @@ type InternalRoom = {
   phaseTimer: TimerHandle | null
   emptyAt: number | null
   emptyTimer: TimerHandle | null
+  /** Skribbl mode turn state (JSON-serializable except `hintTimer`). */
+  turnOrder: string[]
+  turnIndex: number
+  drawerId: string | null
+  revealedIndices: number[]
+  hintSchedule: HintReveal[]
+  hintTimer: TimerHandle | null
+  chatSeq: number
 }
 
 /** A room as plain JSON. Deadlines are absolute, so another process can carry on from here. */
 export type RoomSnapshot = Omit<
   InternalRoom,
-  'players' | 'playersById' | 'usedCategoryIds' | 'phaseTimer' | 'emptyTimer'
+  'players' | 'playersById' | 'usedCategoryIds' | 'phaseTimer' | 'emptyTimer' | 'hintTimer'
 > & {
   nextPlayerSeq: number
   usedCategoryIds: number[]
@@ -194,7 +221,7 @@ export class MultiplayerEngine {
   }
 
   exportRooms(): RoomSnapshot[] {
-    return Array.from(this.rooms.values(), ({ playersById, phaseTimer, emptyTimer, ...room }) => ({
+    return Array.from(this.rooms.values(), ({ playersById, phaseTimer, emptyTimer, hintTimer, ...room }) => ({
       ...room,
       nextPlayerSeq: this.nextPlayerSeq,
       usedCategoryIds: [...room.usedCategoryIds],
@@ -218,11 +245,19 @@ export class MultiplayerEngine {
     )
     const room: InternalRoom = {
       ...snapshot,
+      matchStartAt: snapshot.matchStartAt ?? null,
+      turnOrder: snapshot.turnOrder ?? [],
+      turnIndex: snapshot.turnIndex ?? -1,
+      drawerId: snapshot.drawerId ?? null,
+      revealedIndices: snapshot.revealedIndices ?? [],
+      hintSchedule: snapshot.hintSchedule ?? [],
+      chatSeq: snapshot.chatSeq ?? 0,
       players,
       playersById: new Map(players.map(p => [p.id, p])),
       usedCategoryIds: new Set(snapshot.usedCategoryIds),
       phaseTimer: null,
       emptyTimer: null,
+      hintTimer: null,
     }
     this.nextPlayerSeq = Math.max(this.nextPlayerSeq, nextPlayerSeq)
     this.rooms.set(room.code, room)
@@ -233,6 +268,7 @@ export class MultiplayerEngine {
       this.armDisconnectTimer(room, player)
     }
     this.armPhaseTimer(room)
+    this.armHintTimer(room)
     this.armEmptyTimer(room)
   }
 
@@ -261,6 +297,7 @@ export class MultiplayerEngine {
       hostId: player.id,
       settings,
       round: 0,
+      matchStartAt: null,
       phaseEndsAt: null,
       roundStartAt: null,
       roundEndedAt: null,
@@ -271,6 +308,13 @@ export class MultiplayerEngine {
       phaseTimer: null,
       emptyAt: null,
       emptyTimer: null,
+      turnOrder: [],
+      turnIndex: -1,
+      drawerId: null,
+      revealedIndices: [],
+      hintSchedule: [],
+      hintTimer: null,
+      chatSeq: 0,
     }
 
     this.rooms.set(code, room)
@@ -360,7 +404,11 @@ export class MultiplayerEngine {
     player.connected = true
     player.graceExpired = false
     this.socketBindings.set(socketId, { roomCode: room.code, playerId: player.id })
-    if (room.players.some(p => p.watching === player.id)) this.emitAudience(room, player)
+    if (room.settings.mode === 'skribbl' && room.phase === 'DRAWING') {
+      this.syncSkribblAudience(room)
+    } else if (room.players.some(p => p.watching === player.id)) {
+      this.emitAudience(room, player)
+    }
 
     const host = room.playersById.get(room.hostId)
     if (!host || !host.connected) {
@@ -480,7 +528,7 @@ export class MultiplayerEngine {
     if (connected.length > MAX_PLAYERS) {
       return err('ROOM_FULL', `At most ${MAX_PLAYERS} players are supported`)
     }
-    if (connected.some(p => !p.modelReady)) {
+    if (modeRequiresAi(room.settings.mode) && connected.some(p => !p.modelReady)) {
       return err('MODELS_NOT_READY', 'Waiting for all players to finish loading DoodleNet')
     }
     if (connected.some(p => !p.ready)) {
@@ -492,9 +540,17 @@ export class MultiplayerEngine {
       if (!p.connected) this.clearDisconnectTimer(p)
     }
     this.retainPlayers(room, connected)
+    this.clearHintTimer(room)
     room.usedCategoryIds.clear()
     room.round = 0
+    room.matchStartAt = this.clock.now()
     room.roundSummary = null
+    room.turnOrder = []
+    room.turnIndex = -1
+    room.drawerId = null
+    room.revealedIndices = []
+    room.hintSchedule = []
+    room.chatSeq = 0
     for (const p of room.players) {
       p.score = 0
       p.eliminated = false
@@ -507,6 +563,8 @@ export class MultiplayerEngine {
 
     if (room.settings.mode === 'time_attack') {
       this.startTimeAttack(room)
+    } else if (room.settings.mode === 'skribbl') {
+      this.startNextSkribblRound(room)
     } else {
       this.startNextRound(room)
     }
@@ -520,6 +578,9 @@ export class MultiplayerEngine {
 
     if (room.phase !== 'WORD_SELECTION') {
       return err('INVALID_PHASE', 'Words can only be selected during word selection')
+    }
+    if (room.settings.mode === 'skribbl' && player.id !== room.drawerId) {
+      return err('INVALID_CHOICE', 'Only the current drawer can select a word')
     }
     if (player.eliminated) {
       return err('PLAYER_ELIMINATED', 'Eliminated players cannot select words')
@@ -583,6 +644,9 @@ export class MultiplayerEngine {
     if (!resolved) return err('NOT_IN_ROOM', 'Not currently in a room')
     const { room, player } = resolved
 
+    if (room.settings.mode === 'skribbl') {
+      return err('INVALID_PHASE', 'Use chat to guess in Skribbl mode')
+    }
     if (room.phase !== 'DRAWING' || room.roundStartAt === null) {
       return err('INVALID_PHASE', 'Guesses are only accepted during the drawing phase')
     }
@@ -704,12 +768,148 @@ export class MultiplayerEngine {
     }
   }
 
+  sendChat(socketId: string, payload: ChatSendPayload): AckResult<ChatSendAck> {
+    const resolved = this.resolveSocket(socketId)
+    if (!resolved) return err('NOT_IN_ROOM', 'Not currently in a room')
+    const { room, player } = resolved
+
+    if (room.settings.mode !== 'skribbl') {
+      return err('INVALID_PHASE', 'Chat is only available in Skribbl mode')
+    }
+    if (player.left) {
+      return err('NOT_IN_ROOM', 'Not currently in a room')
+    }
+
+    const drawer = room.drawerId ? room.playersById.get(room.drawerId) : undefined
+    const secretWord = drawer?.selectedWord ?? null
+
+    if (room.phase === 'DRAWING' && drawer && secretWord) {
+      const isDrawerOrSolved = player.id === drawer.id || player.solved
+      if (isDrawerOrSolved) {
+        if (containsSpoiler(payload.text, secretWord.label)) {
+          this.emitPlayerChat(
+            socketId,
+            this.createChatMessage(room, 'system', "You can't share the secret word in chat.", {
+              playerId: null,
+              playerName: null,
+              private: true,
+            })
+          )
+          return { ok: true, outcome: 'blocked' }
+        }
+        // Route non-spoiler drawer/solved chat only to the drawer and solved players so unsolved guessers never get hints.
+        const msg = this.createChatMessage(room, 'chat', payload.text, {
+          playerId: player.id,
+          playerName: player.name,
+        })
+        for (const p of room.players) {
+          if (p.socketId && p.connected && !p.left && (p.id === drawer.id || p.solved)) {
+            this.emitPlayerChat(p.socketId, msg)
+          }
+        }
+        return { ok: true, outcome: 'chat' }
+      }
+
+      const verdict = evaluateSkribblGuess(payload.text, secretWord.label)
+      if (verdict === 'exact') {
+        const now = this.clock.now()
+        const startAt = room.roundStartAt ?? now
+        const endsAt = room.phaseEndsAt ?? startAt + roundDurationForRound(room.settings, room.round) * 1000
+        const durationMs = Math.max(1, endsAt - startAt)
+        const remainingMs = Math.max(0, endsAt - now)
+        const totalTicks = totalTicksForDuration(roundDurationForRound(room.settings, room.round))
+        const solvedTick = Math.min(totalTicks, Math.max(1, Math.floor((now - startAt) / tickMs) + 1))
+
+        const totalGuessers = Math.max(
+          1,
+          room.players.filter(p => p.id !== drawer.id && !p.left && (p.connected || !p.graceExpired || p.solved)).length
+        )
+        const prevSolved = room.players.filter(p => p.id !== drawer.id && p.solved).length
+        const guesserPts = skribblGuesserPoints(remainingMs, durationMs)
+        const drawerBonus = skribblDrawerBonusDelta(prevSolved, prevSolved + 1, totalGuessers)
+
+        player.solved = true
+        player.solvedTick = solvedTick
+        player.roundPoints += guesserPts
+        player.solvedCount += 1
+        player.score += guesserPts
+
+        drawer.roundPoints += drawerBonus
+        drawer.score += drawerBonus
+
+        this.hooks.onPlayerSolved?.({
+          roomCode: room.code,
+          round: room.round,
+          playerId: player.id,
+          solvedTick,
+          points: guesserPts,
+          solvedCount: player.solvedCount,
+        })
+        this.hooks.onChatMessage?.(
+          this.createChatMessage(room, 'correct', `${player.name} guessed the word!`, {
+            playerId: player.id,
+            playerName: player.name,
+            points: guesserPts,
+          })
+        )
+
+        if (this.allActiveSolved(room)) {
+          this.finishRound(room, 'all_solved')
+        } else {
+          this.hooks.onRoomState?.(this.toPublicRoom(room))
+        }
+        return { ok: true, outcome: 'correct', points: guesserPts }
+      }
+
+      if (verdict === 'close') {
+        this.emitPlayerChat(
+          socketId,
+          this.createChatMessage(room, 'close', `'${payload.text}' is close!`, {
+            playerId: player.id,
+            playerName: player.name,
+            private: true,
+          })
+        )
+        return { ok: true, outcome: 'close' }
+      }
+
+      this.hooks.onChatMessage?.(
+        this.createChatMessage(room, 'chat', payload.text, {
+          playerId: player.id,
+          playerName: player.name,
+        })
+      )
+      return { ok: true, outcome: 'chat' }
+    }
+
+    // Only the drawer is stopped: telling a guesser would confirm the word before the turn starts.
+    if (room.phase === 'COUNTDOWN' && player.id === drawer?.id && secretWord && containsSpoiler(payload.text, secretWord.label)) {
+      this.emitPlayerChat(
+        socketId,
+        this.createChatMessage(room, 'system', "You can't share the secret word in chat.", {
+          playerId: null,
+          playerName: null,
+          private: true,
+        })
+      )
+      return { ok: true, outcome: 'blocked' }
+    }
+
+    this.hooks.onChatMessage?.(
+      this.createChatMessage(room, 'chat', payload.text, {
+        playerId: player.id,
+        playerName: player.name,
+      })
+    )
+    return { ok: true, outcome: 'chat' }
+  }
+
   watchPlayer(socketId: string, payload: DrawingWatchPayload): AckResult {
     const resolved = this.resolveSocket(socketId)
     if (!resolved) return err('NOT_IN_ROOM', 'Not currently in a room')
     const { room, player } = resolved
 
-    if (room.settings.mode === 'time_attack' || room.phase !== 'DRAWING') {
+    if (room.settings.mode === 'time_attack' || room.settings.mode === 'skribbl' || room.phase !== 'DRAWING') {
       return err('INVALID_PHASE', 'Nobody can be watched right now')
     }
     if (payload.round !== room.round) {
@@ -749,19 +949,23 @@ export class MultiplayerEngine {
     const allowed =
       room.settings.mode === 'time_attack'
         ? player.solvedWordIds.includes(payload.categoryId)
-        : player.selectedWord?.id === payload.categoryId
+        : room.settings.mode === 'skribbl'
+          ? room.drawerId === player.id && player.selectedWord?.id === payload.categoryId
+          : player.selectedWord?.id === payload.categoryId
     if (!allowed) return err('INVALID_CHOICE', 'That is not your word to hand in')
 
     return { ok: true, code: room.code, playerId: player.id, roundStartAt: room.roundStartAt }
   }
 
   /** The round whose drawings this player may see now. */
-  openGallery(socketId: string): AckResult<{ code: string; roundStartAt: number | null }> {
+  openGallery(socketId: string): AckResult<{ code: string; roundStartAt: number | null; since?: number }> {
     const resolved = this.resolveSocket(socketId)
     if (!resolved) return err('NOT_IN_ROOM', 'Not currently in a room')
-    const { code, phase, roundStartAt } = resolved.room
+    const { code, phase, roundStartAt, settings, matchStartAt } = resolved.room
     if (!isRoundOver(phase)) return err('INVALID_PHASE', 'Drawings stay hidden until the round is over')
-    return { ok: true, code, roundStartAt }
+    // One drawing per turn is too few for a final gallery, so Skribbl ends with the whole match.
+    const wholeMatch = settings.mode === 'skribbl' && phase === 'GAME_RESULTS' && matchStartAt !== null
+    return { ok: true, code, roundStartAt, ...(wholeMatch ? { since: matchStartAt } : {}) }
   }
 
   rematch(socketId: string): AckResult<RoomStateAck> {
@@ -773,15 +977,23 @@ export class MultiplayerEngine {
     if (room.phase !== 'GAME_RESULTS') return err('INVALID_PHASE', 'Rematch is only available after game results')
 
     this.clearPhaseTimer(room)
+    this.clearHintTimer(room)
     for (const p of room.players) {
       if (!p.connected) this.clearDisconnectTimer(p)
     }
     this.retainPlayers(room, room.players.filter(p => p.connected))
     room.phase = 'LOBBY'
     room.round = 0
+    room.matchStartAt = null
     room.phaseEndsAt = null
     room.roundStartAt = null
     room.roundSummary = null
+    room.turnOrder = []
+    room.turnIndex = -1
+    room.drawerId = null
+    room.revealedIndices = []
+    room.hintSchedule = []
+    room.chatSeq = 0
     room.usedCategoryIds.clear()
 
     for (const p of room.players) {
@@ -812,6 +1024,7 @@ export class MultiplayerEngine {
   dispose(): void {
     for (const room of this.rooms.values()) {
       this.clearPhaseTimer(room)
+      this.clearHintTimer(room)
       this.clearEmptyTimer(room)
       for (const player of room.players) {
         this.clearDisconnectTimer(player)
@@ -883,6 +1096,83 @@ export class MultiplayerEngine {
     this.armPhaseTimer(room)
   }
 
+  private startNextSkribblRound(room: InternalRoom): void {
+    const seated = room.players.filter(p => this.isActivePlayer(p))
+    if (seated.length < MIN_PLAYERS) {
+      this.endSkribblMatch(room)
+      return
+    }
+    room.round += 1
+    room.turnOrder = seated.map(p => p.id)
+    room.turnIndex = -1
+    this.startNextSkribblTurn(room)
+  }
+
+  private startNextSkribblTurn(room: InternalRoom): void {
+    this.clearPhaseTimer(room)
+    this.clearHintTimer(room)
+
+    if (this.activeCount(room) < MIN_PLAYERS) {
+      this.endSkribblMatch(room)
+      return
+    }
+
+    let nextIndex = -1
+    for (let i = room.turnIndex + 1; i < room.turnOrder.length; i++) {
+      const candidate = room.playersById.get(room.turnOrder[i])
+      if (candidate && this.isActivePlayer(candidate)) {
+        nextIndex = i
+        break
+      }
+    }
+
+    if (nextIndex === -1) {
+      if (room.round < room.settings.roundCount) {
+        this.startNextSkribblRound(room)
+        return
+      }
+      this.endSkribblMatch(room)
+      return
+    }
+
+    room.turnIndex = nextIndex
+    room.drawerId = room.turnOrder[nextIndex]
+    room.phase = 'WORD_SELECTION'
+    room.roundStartAt = null
+    room.roundSummary = null
+    room.revealedIndices = []
+    room.hintSchedule = []
+    room.phaseEndsAt = this.clock.now() + room.settings.wordSelectionMs
+
+    const roundOfferedIds = new Set<number>()
+    for (const player of room.players) {
+      player.selectedWord = null
+      player.wordSelected = false
+      player.solved = false
+      player.solvedTick = null
+      player.roundPoints = 0
+      player.lastAcceptedTick = 0
+      player.offers = player.id === room.drawerId ? this.drawOffers(room, player, roundOfferedIds) : null
+    }
+
+    this.hooks.onRoomState?.(this.toPublicRoom(room))
+    for (const player of room.players) {
+      this.emitPrivate(room, player)
+    }
+
+    this.armPhaseTimer(room)
+  }
+
+  private endSkribblMatch(room: InternalRoom): void {
+    this.clearPhaseTimer(room)
+    this.clearHintTimer(room)
+    this.endSkribblAudience(room)
+    room.phase = 'GAME_RESULTS'
+    room.phaseEndsAt = null
+    room.drawerId = null
+    this.hooks.onRoomState?.(this.toPublicRoom(room))
+  }
+
   private enterCountdown(room: InternalRoom): void {
     this.clearPhaseTimer(room)
 
@@ -914,6 +1204,7 @@ export class MultiplayerEngine {
 
   private enterDrawing(room: InternalRoom): void {
     this.clearPhaseTimer(room)
+    this.clearHintTimer(room)
     const now = this.clock.now()
     const roundStartAt = room.roundStartAt ?? now
     const totalTicks = totalTicksForDuration(roundDurationForRound(room.settings, room.round))
@@ -922,6 +1213,27 @@ export class MultiplayerEngine {
     room.phase = 'DRAWING'
     room.roundStartAt = roundStartAt
     room.phaseEndsAt = endsAt
+
+    if (room.settings.mode === 'skribbl') {
+      const drawer = room.drawerId ? room.playersById.get(room.drawerId) : undefined
+      room.revealedIndices = []
+      room.hintSchedule = drawer?.selectedWord
+        ? buildHintSchedule(drawer.selectedWord.label, roundStartAt, endsAt - roundStartAt, this.rng)
+        : []
+      this.armHintTimer(room)
+      this.hooks.onRoomState?.(this.toPublicRoom(room))
+      if (drawer) {
+        this.hooks.onChatMessage?.(
+          this.createChatMessage(room, 'system', `${drawer.name} is drawing!`, {
+            playerId: null,
+            playerName: null,
+          })
+        )
+      }
+      this.syncSkribblAudience(room)
+      this.armPhaseTimer(room)
+      return
+    }
 
     this.hooks.onRoomState?.(this.toPublicRoom(room))
 
@@ -966,9 +1278,61 @@ export class MultiplayerEngine {
     return room.players.filter(p => !p.eliminated && !p.left).length
   }
 
-  private finishRound(room: InternalRoom, endedReason: 'all_solved' | 'timeout'): void {
+  private finishRound(room: InternalRoom, endedReason: 'all_solved' | 'timeout' | 'drawer_left'): void {
     this.clearPhaseTimer(room)
+    this.clearHintTimer(room)
     room.roundEndedAt = this.clock.now()
+
+    if (room.settings.mode === 'skribbl') {
+      this.endSkribblAudience(room)
+      const drawer = room.drawerId ? room.playersById.get(room.drawerId) : undefined
+      const word = drawer?.selectedWord ?? null
+
+      room.roundSummary = {
+        round: room.round,
+        turn: Math.max(1, room.turnIndex + 1),
+        totalTurns: room.turnOrder.length,
+        ...(drawer ? { drawerId: drawer.id } : {}),
+        word,
+        endedReason,
+        players: room.players.map(p => ({
+          playerId: p.id,
+          name: p.name,
+          target: p.id === drawer?.id ? word : null,
+          solved: p.solved,
+          solvedTick: p.solvedTick,
+          roundPoints: p.roundPoints,
+          totalScore: p.score,
+        })),
+      }
+
+      const notice =
+        endedReason === 'drawer_left'
+          ? `${drawer?.name ?? 'The drawer'} left the turn.${word ? ` The word was ${word.label}.` : ''}`
+          : word
+            ? `The word was ${word.label}!`
+            : null
+      if (notice) {
+        this.hooks.onChatMessage?.(
+          this.createChatMessage(room, 'system', notice, { playerId: null, playerName: null })
+        )
+      }
+
+      if (this.activeCount(room) < MIN_PLAYERS) {
+        room.phase = 'GAME_RESULTS'
+        room.phaseEndsAt = null
+        room.drawerId = null
+        this.hooks.onRoomState?.(this.toPublicRoom(room))
+        return
+      }
+
+      room.phase = 'ROUND_RESULTS'
+      room.phaseEndsAt = this.clock.now() + room.settings.roundResultsMs
+      this.hooks.onRoomState?.(this.toPublicRoom(room))
+      this.armPhaseTimer(room)
+      return
+    }
+
     this.endAudiences(room, room.players)
 
     let battleRoyaleDone = false
@@ -1022,6 +1386,43 @@ export class MultiplayerEngine {
       return
     }
 
+    if (room.settings.mode === 'skribbl') {
+      const liveMatch = room.phase !== 'LOBBY' && room.phase !== 'GAME_RESULTS'
+      const drawer = room.drawerId ? room.playersById.get(room.drawerId) : undefined
+
+      if (explicitLeave) {
+        if (
+          liveMatch &&
+          drawer &&
+          drawer.left &&
+          (room.phase === 'WORD_SELECTION' || room.phase === 'COUNTDOWN' || room.phase === 'DRAWING')
+        ) {
+          this.finishRound(room, 'drawer_left')
+          return
+        }
+        if (liveMatch && this.activeCount(room) < MIN_PLAYERS) {
+          if (room.phase === 'ROUND_RESULTS') {
+            this.endSkribblMatch(room)
+          } else {
+            this.finishRound(room, 'timeout')
+          }
+          return
+        }
+        if (room.phase === 'DRAWING') {
+          this.syncSkribblAudience(room)
+          if (this.allActiveSolved(room)) {
+            this.finishRound(room, 'all_solved')
+            return
+          }
+        }
+      } else if (room.phase === 'DRAWING') {
+        this.syncSkribblAudience(room)
+      }
+
+      this.hooks.onRoomState?.(this.toPublicRoom(room))
+      return
+    }
+
     if (explicitLeave) {
       const liveMatch = room.phase !== 'LOBBY' && room.phase !== 'GAME_RESULTS'
       if (
@@ -1057,6 +1458,7 @@ export class MultiplayerEngine {
 
   private destroyRoom(room: InternalRoom, reason: RoomClosedEvent['reason']): void {
     this.clearPhaseTimer(room)
+    this.clearHintTimer(room)
     this.clearEmptyTimer(room)
     for (const player of room.players) {
       this.clearDisconnectTimer(player)
@@ -1075,11 +1477,20 @@ export class MultiplayerEngine {
     if (replacement) room.hostId = replacement.id
   }
 
+  /** Includes anyone still within their time to reconnect. */
   private isActivePlayer(player: InternalPlayer): boolean {
     return !player.left && !player.eliminated && (player.connected || !player.graceExpired)
   }
 
+  private activeCount(room: InternalRoom): number {
+    return room.players.filter(p => this.isActivePlayer(p)).length
+  }
+
   private allActiveSelected(room: InternalRoom): boolean {
+    if (room.settings.mode === 'skribbl') {
+      const drawer = room.drawerId ? room.playersById.get(room.drawerId) : undefined
+      return Boolean(drawer && drawer.wordSelected)
+    }
     let hasActive = false
     for (const p of room.players) {
       if (!this.isActivePlayer(p)) continue
@@ -1091,6 +1502,15 @@ export class MultiplayerEngine {
 
   private allActiveSolved(room: InternalRoom): boolean {
     if (room.settings.mode === 'time_attack') return false
+    if (room.settings.mode === 'skribbl') {
+      let hasGuesser = false
+      for (const p of room.players) {
+        if (p.id === room.drawerId || !this.isActivePlayer(p)) continue
+        hasGuesser = true
+        if (!p.solved) return false
+      }
+      return hasGuesser
+    }
     let hasActive = false
     for (const p of room.players) {
       if (!this.isActivePlayer(p)) continue
@@ -1269,10 +1689,66 @@ export class MultiplayerEngine {
       playerId: player.id,
       reconnectToken: player.reconnectToken,
       round: room.round,
+      ...(room.settings.mode === 'skribbl' ? { turn: Math.max(0, room.turnIndex + 1) } : {}),
     }
     if (player.offers) payload.offers = player.offers
     if (player.selectedWord) payload.selectedWord = player.selectedWord
     this.hooks.onPlayerPrivate?.(player.socketId, payload)
+  }
+
+  private createChatMessage(
+    room: InternalRoom,
+    kind: ChatMessageKind,
+    text: string,
+    opts: { playerId: string | null; playerName: string | null; private?: boolean; points?: number }
+  ): ChatMessageEvent {
+    const turn = Math.max(0, room.turnIndex + 1)
+    return {
+      id: `${room.round}:${turn}:${++room.chatSeq}`,
+      roomCode: room.code,
+      round: room.round,
+      turn,
+      kind,
+      playerId: opts.playerId,
+      playerName: opts.playerName,
+      text,
+      ...(opts.private ? { private: true } : {}),
+      ...(opts.points !== undefined ? { points: opts.points } : {}),
+      at: this.clock.now(),
+    }
+  }
+
+  private emitPlayerChat(socketId: string, event: ChatMessageEvent): void {
+    this.hooks.onPlayerChatMessage?.(socketId, event)
+  }
+
+  private syncSkribblAudience(room: InternalRoom): void {
+    if (room.settings.mode !== 'skribbl' || room.phase !== 'DRAWING' || !room.drawerId) return
+    const drawer = room.playersById.get(room.drawerId)
+    if (!drawer || !drawer.socketId) return
+    const watchers = room.players.flatMap(p =>
+      p.id !== drawer.id && p.connected && !p.left && p.socketId ? [p.socketId] : []
+    )
+    this.hooks.onAudience?.(drawer.socketId, { playerId: drawer.id, round: room.round, watchers })
+  }
+
+  private endSkribblAudience(room: InternalRoom): void {
+    if (!room.drawerId) return
+    const drawer = room.playersById.get(room.drawerId)
+    if (!drawer || !drawer.socketId) return
+    this.hooks.onAudience?.(drawer.socketId, { playerId: drawer.id, round: room.round, watchers: [] })
+  }
+
+  private nextSkribblDrawerId(room: InternalRoom): string | null {
+    if (room.phase !== 'ROUND_RESULTS') return null
+    const seated = room.players.filter(p => this.isActivePlayer(p))
+    if (seated.length < MIN_PLAYERS) return null
+    for (let i = room.turnIndex + 1; i < room.turnOrder.length; i++) {
+      const candidate = room.playersById.get(room.turnOrder[i])
+      if (candidate && this.isActivePlayer(candidate)) return candidate.id
+    }
+    if (room.round < room.settings.roundCount) return seated[0].id
+    return null
   }
 
   private setWatching(room: InternalRoom, watcher: InternalPlayer, drawer: InternalPlayer | null): void {
@@ -1318,6 +1794,28 @@ export class MultiplayerEngine {
     const effectiveRound = Math.max(1, room.round)
     const durationSec = roundDurationForRound(room.settings, effectiveRound)
 
+    let skribbl: SkribblRoomState | undefined
+    if (room.settings.mode === 'skribbl') {
+      const drawer = room.drawerId ? room.playersById.get(room.drawerId) : undefined
+      const word = drawer?.selectedWord?.label ?? null
+      let wordHint: string | null = null
+      if (word) {
+        if (room.phase === 'COUNTDOWN' || room.phase === 'DRAWING') {
+          wordHint = maskWord(word, room.revealedIndices)
+        } else if (room.phase === 'ROUND_RESULTS') {
+          wordHint = word
+        }
+      }
+      skribbl = {
+        drawerId: room.phase === 'LOBBY' || room.phase === 'GAME_RESULTS' ? null : room.drawerId,
+        turn: room.phase === 'LOBBY' ? 0 : Math.max(0, room.turnIndex + 1),
+        totalTurns: room.phase === 'LOBBY' ? 0 : room.turnOrder.length,
+        wordHint,
+        wordLengths: wordHint !== null ? wordHintLengths(wordHint) : null,
+        nextDrawerId: this.nextSkribblDrawerId(room),
+      }
+    }
+
     return {
       code: room.code,
       rev: room.rev,
@@ -1342,6 +1840,7 @@ export class MultiplayerEngine {
         })),
         room.settings.mode
       ),
+      ...(skribbl ? { skribbl } : {}),
     }
   }
 
@@ -1358,6 +1857,10 @@ export class MultiplayerEngine {
     else if (room.phase === 'COUNTDOWN') this.enterDrawing(room)
     else if (room.phase === 'DRAWING') this.finishRound(room, 'timeout')
     else if (room.phase === 'ROUND_RESULTS') {
+      if (room.settings.mode === 'skribbl') {
+        this.startNextSkribblTurn(room)
+        return
+      }
       if (room.round < room.settings.roundCount) {
         this.startNextRound(room)
         return
@@ -1365,6 +1868,35 @@ export class MultiplayerEngine {
       room.phase = 'GAME_RESULTS'
       room.phaseEndsAt = null
       this.hooks.onRoomState?.(this.toPublicRoom(room))
+    }
+  }
+
+  private armHintTimer(room: InternalRoom): void {
+    this.clearHintTimer(room)
+    if (room.settings.mode !== 'skribbl' || room.phase !== 'DRAWING') return
+    const revealed = new Set(room.revealedIndices)
+    const next = room.hintSchedule.find(item => !revealed.has(item.index))
+    if (!next) return
+    room.hintTimer = this.clock.setTimeout(() => {
+      room.hintTimer = null
+      if (room.settings.mode !== 'skribbl' || room.phase !== 'DRAWING') return
+      const now = this.clock.now()
+      let changed = false
+      for (const item of room.hintSchedule) {
+        if (item.at <= now && !room.revealedIndices.includes(item.index)) {
+          room.revealedIndices.push(item.index)
+          changed = true
+        }
+      }
+      if (changed) this.hooks.onRoomState?.(this.toPublicRoom(room))
+      this.armHintTimer(room)
+    }, Math.max(0, next.at - this.clock.now()))
+  }
+
+  private clearHintTimer(room: InternalRoom): void {
+    if (room.hintTimer !== null) {
+      this.clock.clearTimeout(room.hintTimer)
+      room.hintTimer = null
     }
   }
 
@@ -1392,6 +1924,25 @@ export class MultiplayerEngine {
         return
       }
       player.graceExpired = true
+      if (room.settings.mode === 'skribbl') {
+        if (
+          player.id === room.drawerId &&
+          (room.phase === 'WORD_SELECTION' || room.phase === 'COUNTDOWN' || room.phase === 'DRAWING')
+        ) {
+          this.finishRound(room, 'drawer_left')
+          return
+        }
+        const liveMatch = room.phase !== 'GAME_RESULTS'
+        if (liveMatch && this.activeCount(room) < MIN_PLAYERS) {
+          if (room.phase === 'ROUND_RESULTS') this.endSkribblMatch(room)
+          else this.finishRound(room, 'timeout')
+          return
+        }
+        if (room.phase === 'DRAWING' && this.allActiveSolved(room)) {
+          this.finishRound(room, 'all_solved')
+        }
+        return
+      }
       if (room.phase === 'WORD_SELECTION' && this.allActiveSelected(room)) {
         this.enterCountdown(room)
       } else if (room.phase === 'DRAWING' && this.allActiveSolved(room)) {

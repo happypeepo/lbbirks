@@ -30,7 +30,8 @@ redis.call('PUBLISH', ARGV[5], ARGV[6])
 return 1`
 
 /**
- * Keeps a drawing while its round is the room's latest, dropping those of the round before. Checking
+ * Keeps a drawing while its round is the room's latest, dropping those of the round before, or in
+ * Skribbl those of the match before. Checking
  * the phase in the same step means a drawing is either announced or there before anyone may ask for it.
  * KEYS: room, its drawings. ARGV: round start, field, drawing, ttl, channel, message.
  */
@@ -38,11 +39,17 @@ const SAVE_DRAWING = `
 local saved = redis.call('HGET', KEYS[1], 'room')
 local room = saved and cjson.decode(saved)
 if not room or room.roundStartAt ~= tonumber(ARGV[1]) then return end
-if redis.call('HGET', KEYS[2], 'round') ~= ARGV[1] then
-  redis.call('DEL', KEYS[2])
-  redis.call('HSET', KEYS[2], 'round', ARGV[1])
+local scope = ARGV[1]
+local field = ARGV[2]
+if room.settings and room.settings.mode == 'skribbl' then
+  scope = 'skribbl:' .. tostring(room.matchStartAt or 0)
+  field = ARGV[1] .. ':' .. ARGV[2]
 end
-redis.call('HSET', KEYS[2], ARGV[2], ARGV[3])
+if redis.call('HGET', KEYS[2], 'round') ~= scope then
+  redis.call('DEL', KEYS[2])
+  redis.call('HSET', KEYS[2], 'round', scope)
+end
+redis.call('HSET', KEYS[2], field, ARGV[3])
 redis.call('PEXPIRE', KEYS[2], ARGV[4])
 if room.phase ~= 'DRAWING' then redis.call('PUBLISH', ARGV[5], ARGV[6]) end`
 
@@ -221,9 +228,12 @@ export class RedisRooms implements Rooms {
     })
   }
 
-  async drawings(code: string, roundStartAt: number): Promise<RoundDrawing[]> {
-    const { round, ...drawings } = await this.redis.hGetAll(this.drawingsKey(code))
-    return Number(round) === roundStartAt ? Object.values(drawings).map(raw => JSON.parse(raw)) : []
+  async drawings(code: string, wanted: (drawing: RoundDrawing) => boolean): Promise<RoundDrawing[]> {
+    const { round: _, ...drawings } = await this.redis.hGetAll(this.drawingsKey(code))
+    return Object.values(drawings)
+      .map(raw => JSON.parse(raw) as RoundDrawing)
+      .filter(wanted)
+      .sort((a, b) => a.roundStartAt - b.roundStartAt)
   }
 
   clockSync(clientSentAt: number) {
@@ -284,6 +294,8 @@ export class RedisRooms implements Rooms {
           onRoomClosed: record('onRoomClosed'),
           onSocketDetached: record('onSocketDetached'),
           onAudience: record('onAudience'),
+          onChatMessage: record('onChatMessage'),
+          onPlayerChatMessage: record('onPlayerChatMessage'),
         },
       })
       if (before) engine.importRoom({ ...before, rev: before.rev + 1 })
@@ -326,7 +338,12 @@ export class RedisRooms implements Rooms {
 
   private receive({ code, rev, nextAt, events }: Announcement) {
     for (const [name, ...args] of events) {
-      if (name === 'onPlayerPrivate' || name === 'onSocketDetached' || name === 'onAudience') {
+      if (
+        name === 'onPlayerPrivate' ||
+        name === 'onPlayerChatMessage' ||
+        name === 'onSocketDetached' ||
+        name === 'onAudience'
+      ) {
         const socketId = this.localId(args[0] as string)
         if (!socketId) continue
         if (name === 'onSocketDetached') {

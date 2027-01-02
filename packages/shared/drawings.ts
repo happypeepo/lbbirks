@@ -22,12 +22,13 @@ export const DRAWING_GRACE_MS = 5_000
 export const MAX_SOLVED_DRAWINGS = 30
 
 /** One drawing per player and word, from the newest round only. */
-export function addDrawing(known: readonly RoundDrawing[], next: RoundDrawing): RoundDrawing[] {
+export function addDrawing(known: readonly RoundDrawing[], next: RoundDrawing, keepRounds = false): RoundDrawing[] {
   return [
     ...known.filter(
       d =>
-        d.roundStartAt === next.roundStartAt &&
-        (d.playerId !== next.playerId || d.categoryId !== next.categoryId)
+        (keepRounds && d.roundStartAt !== next.roundStartAt) ||
+        (d.roundStartAt === next.roundStartAt &&
+          (d.playerId !== next.playerId || d.categoryId !== next.categoryId))
     ),
     next,
   ]
